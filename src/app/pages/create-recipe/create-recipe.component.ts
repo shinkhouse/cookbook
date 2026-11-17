@@ -1,4 +1,4 @@
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { DatePipe } from '@angular/common';
 import {
   Component,
   WritableSignal,
@@ -189,7 +189,7 @@ const MAX_SECTIONS = 20;
 
 @Component({
   selector: 'app-create-recipe',
-  imports: [RouterLink, MatIconModule, MatMenuModule, NgTemplateOutlet, DatePipe, NoPhotoComponent],
+  imports: [RouterLink, MatIconModule, MatMenuModule, DatePipe, NoPhotoComponent],
   templateUrl: './create-recipe.component.html',
   styleUrl: './create-recipe.component.scss',
   host: {

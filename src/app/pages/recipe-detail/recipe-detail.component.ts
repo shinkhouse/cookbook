@@ -5,7 +5,6 @@ import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
 import { Router, RouterLink } from '@angular/router';
-import { NoPhotoComponent } from '../../no-photo/no-photo.component';
 import { environment } from '../../../environments/environment';
 import { photoSrcset, photoUrl, resizable } from '../../core/photos';
 import { StepPiece, mentionPieces } from '../../core/mentions';
@@ -59,7 +58,6 @@ function groupRows(rows: DetailIngredient[]): { name: string | null; items: Deta
     MatMenuModule,
     NgTemplateOutlet,
     DatePipe,
-    NoPhotoComponent,
   ],
   templateUrl: './recipe-detail.component.html',
   styleUrl: './recipe-detail.component.scss',

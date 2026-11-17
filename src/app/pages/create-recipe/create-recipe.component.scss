@@ -717,21 +717,6 @@ textarea {
     pointer-events: none;
 }
 
-.photo-empty {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0;
-    color: #6f6556;
-    font-size: var(--text-small);
-
-    mat-icon {
-        width: 20px;
-        height: 20px;
-        font-size: 20px;
-    }
-}
-
 .photo-actions {
     position: absolute;
     right: 12px;
@@ -1372,11 +1357,6 @@ textarea {
     color: var(--navy);
     font-size: var(--text-label);
     font-weight: 700;
-}
-
-.file-in {
-    display: block;
-    margin-top: 12px;
 }
 
 .checklist {

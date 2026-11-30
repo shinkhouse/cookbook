@@ -38,6 +38,10 @@ module.exports = function (config) {
     logLevel: config.LOG_INFO,
     autoWatch: true,
     browsers: ['Chrome'],
+    // GitHub's Ubuntu runners give Chrome no usable sandbox (see .github/workflows/deploy.yml).
+    customLaunchers: {
+      ChromeHeadlessCI: { base: 'ChromeHeadless', flags: ['--no-sandbox'] }
+    },
     singleRun: false,
     restartOnFileChange: true
   });

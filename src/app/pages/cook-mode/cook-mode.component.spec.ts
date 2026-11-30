@@ -244,8 +244,9 @@ describe('cook mode timers', () => {
         nextStep();
         click(startButton());
         expectCentred();
-        // Ticking and a second timer (the +N badge) leave the chip's width alone.
-        expect(el.querySelector('.timer')!.getBoundingClientRect().width).toBe(chipWidth);
+        // Ticking and a second timer (the +N badge) leave the chip's width alone,
+        // to within the 1/16px that Linux's text rendering can differ by.
+        expect(el.querySelector('.timer')!.getBoundingClientRect().width).toBeCloseTo(chipWidth, 0);
       });
     }
 

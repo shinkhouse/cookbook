@@ -714,3 +714,36 @@ describe('LibraryComponent ?cookbook=', () => {
     expect(cardTitles(fixture.nativeElement)).toEqual(['Sams']);
   });
 });
+
+describe('LibraryComponent private cookbooks', () => {
+  afterEach(() => localStorage.clear());
+
+  it("loads a private recipe's photo from its own site, and marks its cookbook private", async () => {
+    const fixture = await render(
+      new FakeCookbookRepository([
+        { id: 'sams-cookbook', name: "Sam's Cookbook" },
+        { id: 'allrecipes', name: 'Allrecipes', private: true },
+      ]),
+      new FakeRecipeRepository([
+        { ...Recipes[0], slug: 'mine', title: 'Mine', photo: 'https://example.com/mine.jpg', cookbooks: ['sams-cookbook'] },
+        { ...Recipes[0], slug: 'theirs', title: 'Theirs', photo: 'https://example.com/theirs.jpg', cookbooks: ['allrecipes'] },
+      ]),
+    );
+    const store = TestBed.inject(RecipeStore);
+    store.selectedCookbooks.set(new Set());
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const src = (title: string) =>
+      [...el.querySelectorAll('.grid .card')]
+        .find((c) => c.querySelector('h3')?.textContent?.trim() === title)!
+        .querySelector('img')!
+        .getAttribute('src');
+    expect(src('Mine')).toBe(photoUrl('https://example.com/mine.jpg', 400));
+    expect(src('Theirs')).toBe('https://example.com/theirs.jpg');
+
+    el.querySelector<HTMLButtonElement>('h1 button')!.click();
+    fixture.detectChanges();
+    const locks = [...el.querySelectorAll('.shelf-menu [role="menuitemradio"]')].map((o) => !!o.querySelector('.shelf-private'));
+    expect(locks).toEqual([false, false, true, false]);
+  });
+});

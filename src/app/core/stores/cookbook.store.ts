@@ -1,6 +1,8 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { CookbookRepository } from '../cookbook-repository';
 import { Cookbook } from '../model/cookbooks.model';
+import { Recipe } from '../model/recipes.model';
+import { DeviceStore } from './device.store';
 import { RecipeStore } from './recipe.store';
 
 /**
@@ -40,6 +42,24 @@ export class CookbookStore {
 
   constructor() {
     void this.load();
+    // The private cookbooks are listed only for an unlocked device.
+    const device = inject(DeviceStore);
+    let unlocked = untracked(device.unlocked);
+    effect(() => {
+      const now = device.unlocked();
+      if (now === unlocked) return;
+      unlocked = now;
+      untracked(() => void this.load());
+    });
+  }
+
+  /**
+   * True for a recipe filed in a private cookbook: one of the recipe-site
+   * imports, whose photo is loaded from its own site rather than through the
+   * API, which serves only public recipes' photos.
+   */
+  holdsPrivate(recipe: Recipe): boolean {
+    return recipe.cookbooks.some((id) => this.byId(id)?.private === true);
   }
 
   /**

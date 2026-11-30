@@ -3,6 +3,7 @@ import { Injectable, Provider, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { Cookbook } from './model/cookbooks.model';
+import { DeviceStore } from './stores/device.store';
 
 /**
  * Where the cookbook collection lives.
@@ -44,12 +45,14 @@ export abstract class CookbookRepository {
 @Injectable({ providedIn: 'root' })
 export class HttpCookbookRepository extends CookbookRepository {
   private readonly http = inject(HttpClient);
+  private readonly device = inject(DeviceStore);
   private readonly url = `${environment.apiBase}/cookbooks`;
 
   override readonly writable = !environment.production;
 
   override async list(): Promise<Cookbook[]> {
-    const all = await firstValueFrom(this.http.get<unknown[]>(this.url));
+    // With the passcode, so an unlocked device is shown the private cookbooks.
+    const all = await firstValueFrom(this.http.get<unknown[]>(this.url, { headers: this.device.headers() }));
     return all.filter(isCookbook);
   }
 

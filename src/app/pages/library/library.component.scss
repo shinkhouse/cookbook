@@ -460,6 +460,14 @@
 }
 
 // How many recipes carry this gap — the reason you would tick it.
+// The lock beside a private cookbook in the switcher.
+.shelf-private {
+    width: 16px;
+    height: 16px;
+    font-size: 16px;
+    color: var(--ink-4);
+}
+
 .option-count {
     margin-left: auto;
     padding-left: 10px;

@@ -5,6 +5,7 @@ import { DEFAULT_COOKBOOK_ID } from './model/cookbooks.model';
 import { LibraryQuery } from './model/library.model';
 import { Recipe } from './model/recipes.model';
 import { HttpRecipeRepository, RecipeRepository, provideHttpRecipes } from './recipe-repository';
+import { Storage } from './storage';
 
 const URL = '/api/recipes';
 const LIBRARY = '/api/library';
@@ -391,5 +392,52 @@ describe('HttpRecipeRepository', () => {
       req.flush({}, { status: 404, statusText: 'Not Found' });
       expect(await result).toBeNull();
     });
+  });
+});
+
+describe('HttpRecipeRepository and the passcode', () => {
+  let httpMock: HttpTestingController;
+
+  function setup(passcode: string): RecipeRepository {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting(), provideHttpRecipes()],
+    });
+    // Unlocked before the repository (and the device store it reads) exist.
+    if (passcode) TestBed.inject(Storage).write('cookbook.deviceKey', passcode);
+    httpMock = TestBed.inject(HttpTestingController);
+    return TestBed.inject(RecipeRepository);
+  }
+
+  afterEach(() => {
+    httpMock.verify();
+    localStorage.clear();
+  });
+
+  const reads = (repo: RecipeRepository) => [
+    repo.query({ q: '', have: '', tagGroups: [], cookbooks: [], gaps: [], favorites: false, sort: 'default', page: 1, pageSize: 48 }),
+    repo.summary([]),
+    repo.surprise({ q: '', have: '', tagGroups: [], cookbooks: [], gaps: [], favorites: false }),
+    repo.lookup('Pie', ''),
+    repo.getMany(['a']),
+    repo.inCookbook('allrecipes'),
+    repo.get('a'),
+  ];
+
+  it('sends it on every read once unlocked, so the private cookbooks are shown', () => {
+    const repo = setup('1234');
+    reads(repo).forEach((p) => p.catch(() => undefined));
+    const requests = httpMock.match(() => true);
+    expect(requests.length).toBe(7);
+    for (const req of requests) expect(req.request.headers.get('x-device-key')).toBe('1234');
+    for (const req of requests) req.flush(null, { status: 404, statusText: 'Not Found' });
+  });
+
+  it('sends nothing from a locked device', () => {
+    const repo = setup('');
+    reads(repo).forEach((p) => p.catch(() => undefined));
+    const requests = httpMock.match(() => true);
+    for (const req of requests) expect(req.request.headers.has('x-device-key')).toBe(false);
+    for (const req of requests) req.flush(null, { status: 404, statusText: 'Not Found' });
   });
 });

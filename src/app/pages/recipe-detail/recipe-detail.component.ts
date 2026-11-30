@@ -392,7 +392,11 @@ export class RecipeDetailComponent {
   protected readonly showPhoto = computed(() => !!this.recipe()?.photo && !this.photoBroken());
 
   private readonly resized = computed(
-    () => resizable(this.recipe()?.photo) && !this.photoUnresized(),
+    // A private recipe's photo comes from its own site: the API resizes only public ones.
+    () => {
+      const recipe = this.recipe();
+      return resizable(recipe?.photo) && !this.photoUnresized() && !(recipe && this.cookbooks.holdsPrivate(recipe));
+    },
   );
 
   /** The hero runs the full width, so it asks for the larger sizes. */

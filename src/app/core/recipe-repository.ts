@@ -106,24 +106,32 @@ export class HttpRecipeRepository extends RecipeRepository {
 
   private readonly libraryUrl = `${environment.apiBase}/library`;
 
+  /**
+   * The passcode on reads too, once this device is unlocked: the imported
+   * cookbooks are private, and the API shows them only to Sam.
+   */
+  private reading(): Record<string, string> {
+    return this.device.headers();
+  }
+
   override async query(query: LibraryQuery): Promise<LibraryPage> {
     const params = libraryParams(query)
       .set('sort', query.sort)
       .set('page', query.page)
       .set('pageSize', query.pageSize);
-    const page = await firstValueFrom(this.http.get<LibraryPage>(this.libraryUrl, { params }));
+    const page = await firstValueFrom(this.http.get<LibraryPage>(this.libraryUrl, { params, headers: this.reading() }));
     return { ...page, items: page.items.filter(isRecipe).map(withCookbooks) };
   }
 
   override summary(cookbooks: readonly string[]): Promise<LibrarySummary> {
     const params = new HttpParams().appendAll({ cookbook: [...cookbooks] });
-    return firstValueFrom(this.http.get<LibrarySummary>(`${this.libraryUrl}/summary`, { params }));
+    return firstValueFrom(this.http.get<LibrarySummary>(`${this.libraryUrl}/summary`, { params, headers: this.reading() }));
   }
 
   override async surprise(filters: LibraryFilters): Promise<Recipe | null> {
     try {
       const found = await firstValueFrom(
-        this.http.get<unknown>(`${this.libraryUrl}/surprise`, { params: libraryParams(filters) }),
+        this.http.get<unknown>(`${this.libraryUrl}/surprise`, { params: libraryParams(filters), headers: this.reading() }),
       );
       return isRecipe(found) ? withCookbooks(found) : null;
     } catch (error) {
@@ -135,7 +143,7 @@ export class HttpRecipeRepository extends RecipeRepository {
   override async lookup(title: string, sourceUrl: string): Promise<RecipeRepeat | null> {
     const params = new HttpParams().set('title', title).set('sourceUrl', sourceUrl);
     const found = await firstValueFrom(
-      this.http.get<RecipeRepeat | null>(`${this.libraryUrl}/lookup`, { params }),
+      this.http.get<RecipeRepeat | null>(`${this.libraryUrl}/lookup`, { params, headers: this.reading() }),
     );
     return found && isRecipe(found.recipe) ? { recipe: withCookbooks(found.recipe), samePage: found.samePage } : null;
   }
@@ -145,7 +153,7 @@ export class HttpRecipeRepository extends RecipeRepository {
     const found: Recipe[] = [];
     for (let i = 0; i < slugs.length; i += MAX_SLUGS) {
       const params = new HttpParams().appendAll({ slug: slugs.slice(i, i + MAX_SLUGS) });
-      const batch = await firstValueFrom(this.http.get<unknown[]>(this.url, { params }));
+      const batch = await firstValueFrom(this.http.get<unknown[]>(this.url, { params, headers: this.reading() }));
       found.push(...batch.filter(isRecipe).map(withCookbooks));
     }
     return found;
@@ -153,7 +161,7 @@ export class HttpRecipeRepository extends RecipeRepository {
 
   override async inCookbook(cookbookId: string): Promise<Recipe[]> {
     const params = new HttpParams().set('cookbook', cookbookId);
-    const all = await firstValueFrom(this.http.get<unknown[]>(this.url, { params }));
+    const all = await firstValueFrom(this.http.get<unknown[]>(this.url, { params, headers: this.reading() }));
     return all.filter(isRecipe).map(withCookbooks);
   }
 
@@ -161,7 +169,7 @@ export class HttpRecipeRepository extends RecipeRepository {
     const base = `${this.url}/${encodeURIComponent(slug)}`;
     try {
       const found = await firstValueFrom(
-        this.http.get<unknown>(this.writable ? `${base}?includeArchived=true` : base),
+        this.http.get<unknown>(this.writable ? `${base}?includeArchived=true` : base, { headers: this.reading() }),
       );
       return isRecipe(found) ? withCookbooks(found) : null;
     } catch (error) {

@@ -10,6 +10,7 @@ import {
   provideFakeRecipes,
 } from '../testing/fake-repositories';
 import { allResults, allSlugs } from '../testing/store-helpers';
+import { Storage } from '../storage';
 import { CookbookStore } from './cookbook.store';
 import { DeviceStore } from './device.store';
 import { ListStore, OTHER_AISLE, boughtKey } from './list.store';
@@ -2329,5 +2330,78 @@ describe('the library shelf in the address', () => {
     expect(shelfParam(new Set())).toBe('all');
     expect(shelfParam(new Set([NO_COOKBOOK]))).toBe('none');
     expect(shelfParam(new Set(['bob']))).toBe('bob');
+  });
+});
+
+describe('RecipeStore when the device locks or unlocks', () => {
+  afterEach(() => localStorage.clear());
+
+  it('asks again, quietly, for the recipe on screen, and for the page and the summary', async () => {
+    localStorage.clear();
+    const fake = new FakeRecipeRepository();
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
+    TestBed.inject(Storage).write('cookbook.deviceKey', '1234');
+    const store = TestBed.inject(RecipeStore);
+    store.watchLibrary();
+    await store.whenLoaded();
+    await store.loadSummary();
+    await store.open('grandmas-chili');
+    const before = { ...fake.calls };
+
+    TestBed.inject(DeviceStore).lock();
+    TestBed.tick();
+    expect(store.access()).toBe(1);
+    // The open one stays on screen while it is asked for again, quietly.
+    expect(store.statusOf('grandmas-chili')).toBe('ready');
+    await store.whenLoaded();
+    await store.loadSummary();
+    expect(fake.calls.get).toBe(before.get + 1);
+    expect(fake.calls.query).toBeGreaterThan(before.query);
+    expect(fake.calls.summary).toBeGreaterThan(before.summary);
+    expect(store.bySlug('grandmas-chili')).toBeDefined();
+  });
+});
+
+describe('CookbookStore and private cookbooks', () => {
+  afterEach(() => localStorage.clear());
+
+  it("says which recipes are in a private cookbook, and lists the cookbooks again when the device locks", async () => {
+    localStorage.clear();
+    const books = new FakeCookbookRepository([
+      { id: 'sams-cookbook', name: "Sam's Cookbook" },
+      { id: 'allrecipes', name: 'Allrecipes', private: true },
+    ]);
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(), provideFakeCookbooks(books)] });
+    TestBed.inject(Storage).write('cookbook.deviceKey', '1234');
+    const cookbooks = TestBed.inject(CookbookStore);
+    await cookbooks.whenLoaded();
+    expect(cookbooks.holdsPrivate(fixture('a', { cookbooks: ['allrecipes'] }))).toBe(true);
+    expect(cookbooks.holdsPrivate(fixture('b', { cookbooks: ['sams-cookbook'] }))).toBe(false);
+
+    const list = spyOn(books, 'list').and.callThrough();
+    TestBed.inject(DeviceStore).lock();
+    TestBed.tick();
+    await cookbooks.whenLoaded();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RecipeStore dropping what a locked device may not see', () => {
+  afterEach(() => localStorage.clear());
+
+  it('drops a recipe on screen that the API no longer shows once the device locks', async () => {
+    localStorage.clear();
+    const fake = new FakeRecipeRepository();
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
+    TestBed.inject(Storage).write('cookbook.deviceKey', '1234');
+    const store = TestBed.inject(RecipeStore);
+    await store.open('grandmas-chili');
+    // As the API answers a locked device for a recipe in a private cookbook.
+    spyOn(fake, 'get').and.resolveTo(null);
+    TestBed.inject(DeviceStore).lock();
+    TestBed.tick();
+    await new Promise((r) => setTimeout(r));
+    expect(store.bySlug('grandmas-chili')).toBeUndefined();
+    expect(store.statusOf('grandmas-chili')).toBe('ready');
   });
 });

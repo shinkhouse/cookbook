@@ -12,6 +12,12 @@ export interface Cookbook {
   name: string;
   /** Optional one-line description, for a future cookbook picker. */
   description?: string;
+  /**
+   * Sam's alone: the API leaves the cookbook and its recipes out for anyone
+   * without his passcode. The recipe-site imports are private, being copies
+   * their sites allow for personal use only.
+   */
+  private?: boolean;
 }
 
 /**

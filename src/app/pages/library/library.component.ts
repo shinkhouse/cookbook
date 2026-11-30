@@ -302,7 +302,8 @@ export class LibraryComponent implements OnInit {
   }
 
   private resized(recipe: Recipe): boolean {
-    return resizable(recipe.photo) && !this.unresized().has(recipe.slug);
+    // A private recipe's photo comes from its own site: the API resizes only public ones.
+    return resizable(recipe.photo) && !this.unresized().has(recipe.slug) && !this.cookbooks.holdsPrivate(recipe);
   }
 
   /** A card is about 380px wide at most, so 400 and 800 cover 1x and 2x screens. */

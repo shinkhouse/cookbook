@@ -112,6 +112,50 @@ export class RecipeStore {
         void this.loadSummary();
       });
     });
+
+    // Unlocking shows the private cookbooks and locking hides them, so
+    // everything held was asked for as someone else.
+    let unlocked = untracked(this.device.unlocked);
+    effect(() => {
+      const now = this.device.unlocked();
+      if (now === unlocked) return;
+      unlocked = now;
+      untracked(() => this.accessChanged());
+    });
+  }
+
+  /**
+   * Bumped whenever this device locks or unlocks, for what holds recipes by
+   * slug (the shopping list) to ask for them again.
+   */
+  readonly access = signal(0);
+
+  /**
+   * Forgets every recipe but the ones opened on screen (and their parts),
+   * which are asked for again quietly: the page stays as it is, with any
+   * message it is showing, until the answer says a recipe is gone. The page
+   * and the summary are asked again too.
+   */
+  private accessChanged(): void {
+    const onScreen = [...this.opened()].filter(([, status]) => status === 'ready').map(([slug]) => slug);
+    const keep = new Set(
+      onScreen.flatMap((slug) => [slug, ...(this.cache().get(slug)?.components ?? []).map((c) => c.slug)]),
+    );
+    this.cache.update((cache) => new Map([...cache].filter(([slug]) => keep.has(slug))));
+    for (const slug of onScreen) void this.recheck(slug);
+    this.access.update((n) => n + 1);
+    this.stale();
+  }
+
+  /** Asks for a recipe again without a loading state; a recipe no longer shown to this device is dropped. */
+  private async recheck(slug: string): Promise<void> {
+    try {
+      const recipe = await this.repo.get(slug);
+      if (recipe) this.remember([recipe]);
+      else this.forget(slug);
+    } catch {
+      // Unreachable: keep what is on screen.
+    }
   }
 
   // --- Recipes seen -------------------------------------------------------
@@ -182,7 +226,11 @@ export class RecipeStore {
   open(slug: string, { force = false } = {}): Promise<Recipe | null> {
     const have = this.bySlug(slug);
     const partsHere = (have?.components ?? []).every((c) => this.cache().has(c.slug));
-    if (have && partsHere && !force) return Promise.resolve(have);
+    if (have && partsHere && !force) {
+      // Opened from what a page brought: on screen all the same, for accessChanged.
+      if (untracked(this.opened).get(slug) !== 'ready') this.setOpened(slug, 'ready');
+      return Promise.resolve(have);
+    }
     const running = this.openings.get(slug);
     if (running) return running;
 

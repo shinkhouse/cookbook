@@ -50,6 +50,10 @@
                 (click)="chooseShelf(id)"
               >
                 <span class="shelf-name">{{ cookbooks.byId(id)?.name ?? id }}</span>
+                @if (cookbooks.byId(id)?.private) {
+                  <!-- Shown only to an unlocked device: the public is never sent this cookbook. -->
+                  <mat-icon class="shelf-private" fontIcon="lock" aria-hidden="false" aria-label="Private" />
+                }
                 <span class="option-count tnum">{{ recipes.countIn(id) | number }}</span>
                 <mat-icon fontIcon="check" aria-hidden="true" />
               </button>

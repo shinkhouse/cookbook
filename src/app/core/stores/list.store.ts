@@ -68,6 +68,8 @@ export class ListStore {
     // for by slug, whenever the list changes.
     effect(() => {
       const slugs = this._cart();
+      // And again when the device locks or unlocks: a private recipe comes or goes.
+      this.recipes.access();
       untracked(() => void this.recipes.ensure(slugs));
     });
   }

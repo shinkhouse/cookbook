@@ -70,7 +70,7 @@ describe('buildFacets', () => {
     const cuisines = [
       'american', 'italian', 'mexican', 'french', 'german', 'british', 'eastern european',
       'scandinavian', 'asian', 'chinese', 'japanese', 'korean', 'thai', 'vietnamese', 'indian',
-      'mediterranean', 'cajun', 'cuban', 'caribbean', 'latin american',
+      'mediterranean', 'cajun', 'cuban', 'caribbean', 'latin american', 'unknown',
     ];
     const facets = tagFacets([...cuisines].reverse());
     expect(facets.map((f) => f.id)).toEqual(['cuisine']);

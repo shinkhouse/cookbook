@@ -110,6 +110,8 @@ const DEFS: readonly FacetDef[] = [
     // cuisine, so one option finds them all; it leads the ones it covers.
     // British, Eastern European, Latin American, Caribbean, Japanese and
     // Vietnamese came with the 2026-11-30 imports, which hold hundreds of each.
+    // `unknown` marks an imported recipe whose ingredients and method named no
+    // cuisine for sure, so it is found as such rather than passed off as American.
     tags: [
       'american',
       'italian',
@@ -131,6 +133,7 @@ const DEFS: readonly FacetDef[] = [
       'cuban',
       'caribbean',
       'latin american',
+      'unknown',
     ],
   },
   {

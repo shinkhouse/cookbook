@@ -55,11 +55,11 @@ export class AppComponent {
   readonly isNarrow = computed(() => this.narrow());
 
   constructor() {
-    // Once this device can write and the collection is in, its old per-browser
-    // favorites go up to the server. The migration's own flag makes it once only;
-    // an unlock later in the session triggers it too.
+    // Once this device can write, its old per-browser favorites go up to the
+    // server. The migration's own flag makes it once only; an unlock later in
+    // the session triggers it too.
     effect(() => {
-      if (this.recipes.canSave() && this.recipes.status() === 'ready') {
+      if (this.recipes.canSave()) {
         untracked(() => void this.migration.run());
       }
     });

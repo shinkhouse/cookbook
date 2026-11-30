@@ -629,6 +629,12 @@
     margin: 0;
     padding: 0;
     list-style: none;
+    transition: opacity 120ms ease;
+
+    // The last answer, while the next is on its way.
+    &.refreshing {
+        opacity: 0.55;
+    }
 }
 
 .card {

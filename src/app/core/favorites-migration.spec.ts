@@ -25,7 +25,8 @@ describe('FavoritesMigration', () => {
   const store = () => TestBed.inject(RecipeStore);
   const prefs = () => TestBed.inject(PrefsStore);
   const stored = (): string[] => JSON.parse(localStorage.getItem(FAVS_KEY) ?? 'null');
-  const favSlugs = () => store().recipes().filter((r) => r.favorite).map((r) => r.slug).sort();
+  // What the server has starred now.
+  const favSlugs = () => fake.stored().filter((r) => r.favorite).map((r) => r.slug).sort();
 
   it('pushes stored favorites once and sets the flag', async () => {
     localStorage.setItem(FAVS_KEY, JSON.stringify(['grandmas-chili', 'marry-me-chicken']));

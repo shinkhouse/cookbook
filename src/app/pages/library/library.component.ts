@@ -1,6 +1,7 @@
 import { DecimalPipe } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -64,6 +65,11 @@ export class LibraryComponent {
   protected readonly cookbooks = inject(CookbookStore);
   protected readonly list = inject(ListStore);
 
+  constructor() {
+    // The page and the summary are asked for while the library is up.
+    inject(DestroyRef).onDestroy(this.recipes.watchLibrary());
+  }
+
   /**
    * The shopping list is a local convenience, and the deployed site is a
    * read-only showcase, so production builds leave its controls out.
@@ -106,11 +112,13 @@ export class LibraryComponent {
 
   private debounce?: ReturnType<typeof setTimeout>;
 
-  protected readonly results = computed(() => this.recipes.results());
   /** The search box takes a list of what you have, and results rank by coverage. */
   protected readonly haveMode = computed(() => this.recipes.mode() === 'have');
-  /** Components are not offered, so a set of only those has nothing to pick. */
-  protected readonly canSurprise = computed(() => this.results().some((r) => !r.component));
+  /**
+   * Something to pick from. A set of only components has nothing, which the
+   * API says by answering no recipe; then the button does nothing.
+   */
+  protected readonly canSurprise = computed(() => this.recipes.total() > 0);
   /**
    * The filter facets. Needs work is a prompt to whoever edits the recipes, so
    * the read-only site leaves it out.
@@ -162,9 +170,7 @@ export class LibraryComponent {
    */
   protected readonly canFile = this.recipes.writable;
 
-  protected readonly unfiledCount = computed(
-    () => this.recipes.recipes().filter((r) => this.recipes.isUnfiled(r)).length,
-  );
+  protected readonly unfiledCount = this.recipes.unfiledCount;
 
   protected toggleShelf(): void {
     this.toggleFacet(SHELF);
@@ -344,9 +350,9 @@ export class LibraryComponent {
   }
 
   /** Opens a random recipe from the current filtered set. */
-  protected surprise(): void {
-    const pick = this.recipes.surprise();
-    if (pick) this.router.navigate(['/recipes', pick.slug]);
+  protected async surprise(): Promise<void> {
+    const pick = await this.recipes.surprise();
+    if (pick) void this.router.navigate(['/recipes', pick.slug]);
   }
 
   protected toggleList(recipe: Recipe, event: Event): void {

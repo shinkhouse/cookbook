@@ -22,29 +22,29 @@ function fakeImport(): ImportClient {
   } as unknown as ImportClient;
 }
 
-/** A fake whose first `list()` never answers until the test says so. */
-class SlowListFake extends FakeRecipeRepository {
+/** A fake whose `get()` never answers until the test says so: the recipe being edited is on its way. */
+class SlowGetFake extends FakeRecipeRepository {
   release!: () => void;
   private readonly gate = new Promise<void>((resolve) => (this.release = resolve));
-  override async list(): Promise<Recipe[]> {
+  override async get(slug: string): Promise<Recipe | null> {
     await this.gate;
-    return super.list();
+    return super.get(slug);
   }
 }
 
-/** A fake whose `list()` rejects until the test lets it through. */
-class FlakyListFake extends FakeRecipeRepository {
-  listCalls = 0;
+/** A fake whose `get()` rejects until the test lets it through. */
+class FlakyGetFake extends FakeRecipeRepository {
+  getCalls = 0;
   down = true;
   private release!: () => void;
   private gate: Promise<void> | null = null;
-  override async list(): Promise<Recipe[]> {
-    this.listCalls++;
+  override async get(slug: string): Promise<Recipe | null> {
+    this.getCalls++;
     if (this.down) throw new Error('down');
     if (this.gate) await this.gate;
-    return super.list();
+    return super.get(slug);
   }
-  /** The next list() stays pending until `release()`. */
+  /** The next get() stays pending until `release()`. */
   hold(): void {
     this.down = false;
     this.gate = new Promise<void>((resolve) => (this.release = resolve));
@@ -149,14 +149,11 @@ describe('CreateRecipeComponent', () => {
     await done;
   });
 
-  it('keeps Save disabled until the store has loaded', async () => {
-    const slow = new SlowListFake([]);
-    await setup(slow);
-    expect(button().disabled).toBeTrue();
-    slow.release();
-    await TestBed.inject(RecipeStore).whenLoaded();
-    fixture.detectChanges();
+  it('waits on nothing to save a new recipe: the API picks a free slug', async () => {
+    // A server that never answers a read: a new recipe needs none.
+    await setup(new SlowGetFake([]));
     expect(button().disabled).toBeFalse();
+    expect(fixture.nativeElement.querySelector('[data-state="loading"]')).toBeNull();
   });
 
   it('sends one create for two synchronous saves', async () => {
@@ -226,53 +223,6 @@ describe('CreateRecipeComponent', () => {
     expect(values).toEqual(['produce', 'pantry']);
   });
 
-  describe('while the collection is not ready', () => {
-    const text = (): string => fixture.nativeElement.textContent as string;
-    const tryAgain = (): HTMLButtonElement | undefined =>
-      Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(
-        (b) => b.textContent?.trim() === 'Try again',
-      );
-
-    it('says the collection is loading, with Save disabled', async () => {
-      await setup(new SlowListFake([]));
-      const status = fixture.nativeElement.querySelector('[role="status"][data-state="loading"]');
-      expect(status?.textContent).toContain('Loading the collection…');
-      expect(button().disabled).toBeTrue();
-    });
-
-    it('says saving is paused after a failed load, and Try again reloads', async () => {
-      const flaky = new FlakyListFake([]);
-      await setup(flaky);
-      await TestBed.inject(RecipeStore).whenLoaded();
-      fixture.detectChanges();
-      const alert = fixture.nativeElement.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Couldn't load the recipe collection, so saving is paused.");
-      expect(button().disabled).toBeTrue();
-      expect(tryAgain()).toBeDefined();
-
-      flaky.hold();
-      tryAgain()!.click();
-      expect(flaky.listCalls).toBe(2);
-      flaky.letThrough();
-      await TestBed.inject(RecipeStore).whenLoaded();
-      fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('[role="alert"]')).toBeNull();
-      expect(text()).not.toContain('saving is paused');
-      expect(button().disabled).toBeFalse();
-    });
-
-    it('imports nothing from a folder drop when the collection fails to load', async () => {
-      await setup(new FlakyListFake([]));
-      const recipe = (n: string): [string, string] => [
-        `${n}.md`,
-        `# ${n}\n\n## Ingredients\n\n- 1 cup flour\n\n## Method\n\n1. Mix.\n`,
-      ];
-      const create = spyOn(fake, 'create').and.callThrough();
-      await page.onFiles(filesOf(recipe('Alpha'), recipe('Beta')));
-      expect(create).not.toHaveBeenCalled();
-      expect(page.notice()).toBe("Couldn't load the recipe collection, so nothing was imported.");
-    });
-  });
 });
 
 describe('CreateRecipeComponent edit mode', () => {
@@ -438,8 +388,8 @@ describe('CreateRecipeComponent edit mode', () => {
     expect((fixture.nativeElement as HTMLElement).querySelector('#paste-area')).toBeNull();
   });
 
-  it('keeps Save disabled until the store has loaded', async () => {
-    const slow = new SlowListFake([stored]);
+  it('keeps Save disabled until the recipe has loaded', async () => {
+    const slow = new SlowGetFake([stored]);
     TestBed.configureTestingModule({
       imports: [CreateRecipeComponent],
       providers: [
@@ -456,7 +406,8 @@ describe('CreateRecipeComponent edit mode', () => {
       (fixture.nativeElement as HTMLElement).querySelector('.btn-primary') as HTMLButtonElement;
     expect(btn().disabled).toBeTrue();
     slow.release();
-    await TestBed.inject(RecipeStore).whenLoaded();
+    // The form's own load, which the store shares with anyone asking.
+    await TestBed.inject(RecipeStore).open('old-soup');
     await fixture.whenStable();
     fixture.detectChanges();
     expect(btn().disabled).toBeFalse();
@@ -470,8 +421,8 @@ describe('CreateRecipeComponent edit mode', () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it('shows the load error, not not-found, when the collection fails to load', async () => {
-    const flaky = new FlakyListFake([stored]);
+  it('shows the load error, not not-found, when the recipe fails to load', async () => {
+    const flaky = new FlakyGetFake([stored]);
     await setup('old-soup', flaky);
     expect(text()).toContain("Couldn't load the recipe.");
     expect(text()).not.toContain('No recipe by that name.');
@@ -759,7 +710,7 @@ describe('CreateRecipeComponent import and sections', () => {
     expect(store.bySlug('soup')).toBeUndefined();
     // The saved section stays, listed like any recipe, and the form remembers it.
     expect(store.bySlug('soup-sauce')?.component).toBeTrue();
-    expect(store.recipes().some((r) => r.slug === 'soup-sauce')).toBeTrue();
+    expect(fake.stored().some((r) => r.slug === 'soup-sauce')).toBeTrue();
     expect(page.sections().map((s) => s.slug)).toEqual(['soup-sauce', null]);
     expect(page.title()).toBe('Soup');
 
@@ -1221,6 +1172,14 @@ describe('CreateRecipeComponent filing and duplicates', () => {
   const warning = (el: HTMLElement) =>
     el.querySelector('.duplicate span:last-child')?.textContent?.replace(/\s+/g, ' ').trim();
 
+  /** Past the duplicate check's debounce, with the API's answer on screen. */
+  async function settledLookup(): Promise<void> {
+    fixture.detectChanges();
+    await new Promise((r) => setTimeout(r, 350));
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
   it('files a new recipe in the cookbook open in the library', async () => {
     const el = await setup(['stokes']);
     expect(page.cookbookIds()).toEqual(['stokes']);
@@ -1264,7 +1223,7 @@ describe('CreateRecipeComponent filing and duplicates', () => {
     page.title.set('Pie');
     page.ingredients.set([{ qty: 1, unit: '', name: 'flour', aisle: 'pantry' }]);
     await page.save();
-    expect((await fake.list()).find((r) => r.slug === 'pie')?.cookbooks).toEqual(['stokes']);
+    expect(fake.stored().find((r) => r.slug === 'pie')?.cookbooks).toEqual(['stokes']);
     expect(JSON.parse(localStorage.getItem('cookbook.fileIn')!)).toEqual(['stokes']);
   });
 
@@ -1272,7 +1231,7 @@ describe('CreateRecipeComponent filing and duplicates', () => {
     const el = await setup();
     page.sourceUrl.set('https://www.cooking.nytimes.com/recipes/1017518-chicken-au-poivre/?smid=share');
     page.title.set('Peppered Chicken');
-    fixture.detectChanges();
+    await settledLookup();
     expect(warning(el)).toBe('Chicken au Poivre is already in the collection, from the same page. Saving adds a second copy.');
     expect(el.querySelector('.duplicate a')?.getAttribute('href')).toBe('/recipes/chicken-au-poivre');
   });
@@ -1280,15 +1239,27 @@ describe('CreateRecipeComponent filing and duplicates', () => {
   it('warns about a recipe with the same title, ignoring case', async () => {
     const el = await setup();
     page.title.set('  chicken AU poivre ');
-    fixture.detectChanges();
+    await settledLookup();
     expect(warning(el)).toBe('Chicken au Poivre is already in the collection. Saving adds a second copy.');
   });
 
   it('says nothing for a recipe not in the collection', async () => {
     const el = await setup();
     page.title.set('Pie');
-    fixture.detectChanges();
+    await settledLookup();
     expect(warning(el)).toBeUndefined();
+  });
+
+  it('asks once typing settles, not on every keystroke', async () => {
+    const el = await setup();
+    const lookup = spyOn(fake, 'lookup').and.callThrough();
+    for (const typed of ['C', 'Ch', 'Chicken au Poivre']) {
+      page.title.set(typed);
+      fixture.detectChanges();
+    }
+    await settledLookup();
+    expect(lookup).toHaveBeenCalledOnceWith('Chicken au Poivre', '');
+    expect(warning(el)).toContain('Chicken au Poivre is already in the collection.');
   });
 });
 

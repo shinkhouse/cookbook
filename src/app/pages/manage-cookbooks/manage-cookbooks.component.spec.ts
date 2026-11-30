@@ -9,6 +9,7 @@ import {
   provideFakeCookbooks,
   provideFakeRecipes,
 } from '../../core/testing/fake-repositories';
+import { allSlugs } from '../../core/testing/store-helpers';
 import { ManageCookbooksComponent } from './manage-cookbooks.component';
 
 async function render() {
@@ -111,8 +112,8 @@ describe('ManageCookbooksComponent', () => {
 
     expect(rows(el).map((r) => nameInput(r).value)).toEqual(["Sam's Cookbook"]);
     const recipes = TestBed.inject(RecipeStore);
-    expect(recipes.recipes().map((r) => r.slug)).toEqual(['stew', 'chili', 'pie']);
+    expect(await allSlugs(recipes)).toEqual(['stew', 'chili', 'pie']);
     recipes.selectedCookbooks.set(new Set([NO_COOKBOOK]));
-    expect(recipes.results().map((r) => r.slug)).toEqual(['chili']);
+    expect(await allSlugs(recipes)).toEqual(['chili']);
   });
 });

@@ -4,7 +4,7 @@ import { Title } from '@angular/platform-browser';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { routes } from '../app.routes';
-import { RecipeStore } from '../core/stores/recipe.store';
+import { LibraryPage, LibraryQuery } from '../core/model/library.model';
 import { Recipe } from '../core/model/recipes.model';
 import {
   FakeCookbookRepository,
@@ -16,27 +16,43 @@ import { CookModeComponent } from './cook-mode/cook-mode.component';
 import { LibraryComponent } from './library/library.component';
 import { RecipeDetailComponent } from './recipe-detail/recipe-detail.component';
 
-/** A fake whose `list()` stays pending until the test settles it. */
+/**
+ * A fake whose reads stay pending until the test settles them: the library's
+ * page (`query`) and a recipe by slug (`get`), the two loads a screen waits on.
+ */
 class HeldRecipeRepository extends FakeRecipeRepository {
-  private calls: { resolve: () => void; reject: () => void }[] = [];
-  listCalls = 0;
+  private held: { resolve: () => void; reject: () => void }[] = [];
+  readCalls = 0;
 
-  override list(): Promise<Recipe[]> {
-    this.listCalls++;
-    return new Promise<Recipe[]>((resolve, reject) => {
-      this.calls.push({
-        resolve: () => void super.list().then(resolve, reject),
+  private hold<T>(read: () => Promise<T>): Promise<T> {
+    this.readCalls++;
+    return new Promise<T>((resolve, reject) => {
+      this.held.push({
+        resolve: () => void read().then(resolve, reject),
         reject: () => reject(new Error('down')),
       });
     });
   }
 
+  override query(query: LibraryQuery): Promise<LibraryPage> {
+    return this.hold(() => super.query(query));
+  }
+
+  override get(slug: string): Promise<Recipe | null> {
+    return this.hold(() => super.get(slug));
+  }
+
+  /** Resolves once a read is waiting, for loads that start a few ticks after the test acts. */
+  async asked(): Promise<void> {
+    while (this.held.length === 0) await new Promise((r) => setTimeout(r));
+  }
+
   resolve(): void {
-    this.calls.shift()?.resolve();
+    this.held.shift()?.resolve();
   }
 
   reject(): void {
-    this.calls.shift()?.reject();
+    this.held.shift()?.reject();
   }
 }
 
@@ -52,9 +68,9 @@ function setup(): HeldRecipeRepository {
   return repo;
 }
 
+/** Lets a settled read's answer reach the store and the screen. */
 async function settled(): Promise<void> {
-  await TestBed.inject(RecipeStore).whenLoaded();
-  await new Promise((r) => setTimeout(r));
+  for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r));
 }
 
 describe('library states', () => {
@@ -84,7 +100,7 @@ describe('library states', () => {
     expect(retry).toBeDefined();
 
     retry.click();
-    expect(repo.listCalls).toBe(2);
+    expect(repo.readCalls).toBe(2);
     repo.resolve();
     await settled();
     fixture.detectChanges();
@@ -98,7 +114,7 @@ for (const [name, component] of [
   ['cook mode', CookModeComponent],
 ] as [string, Type<{ slug: InputSignal<string> }>][]) {
   describe(`${name} states`, () => {
-    it('shows loading, not "not found", until the collection arrives', async () => {
+    it('shows loading, not "not found", until the recipe arrives', async () => {
       const repo = setup();
       const fixture = TestBed.createComponent(component);
       fixture.componentRef.setInput('slug', 'grandmas-spaghetti');
@@ -130,7 +146,7 @@ for (const [name, component] of [
         (b) => b.textContent?.trim() === 'Try again',
       ) as HTMLButtonElement;
       retry.click();
-      expect(repo.listCalls).toBe(2);
+      expect(repo.readCalls).toBe(2);
       repo.resolve();
       await settled();
       fixture.detectChanges();
@@ -152,13 +168,12 @@ for (const [name, component] of [
 }
 
 describe('recipeTitle resolver', () => {
-  it('waits for the load and titles the tab with the recipe', async () => {
+  it('waits for the recipe and titles the tab with it', async () => {
     const repo = setup();
-    // The store starts its fetch on construction; the resolver would otherwise
-    // be the first to inject it, after this test had already tried to settle it.
-    TestBed.inject(RecipeStore);
     const harness = await RouterTestingHarness.create();
     const nav = harness.navigateByUrl('/recipes/grandmas-spaghetti');
+    // The resolver asks for the recipe once the navigation reaches it.
+    await repo.asked();
     repo.resolve();
     await nav;
     expect(TestBed.inject(Title).getTitle()).not.toBe("My Cookbooks");

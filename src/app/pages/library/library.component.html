@@ -232,7 +232,7 @@
       <div class="result-bar">
         <!-- The heading the card titles sit under. -->
         <h2 class="result-count label" aria-live="polite">
-          {{ results().length | number }} {{ results().length === 1 ? 'recipe' : 'recipes' }}
+          {{ recipes.total() | number }} {{ recipes.total() === 1 ? 'recipe' : 'recipes' }}
         </h2>
         <!--
           The Sort control is switched off for now, so the library always shows
@@ -256,13 +256,14 @@
         -->
       </div>
 
-      @if (results().length === 0) {
+      @if (recipes.total() === 0) {
         <div class="empty">
           <p class="empty-line">Nothing matches that yet.</p>
           <button type="button" class="btn-outline" (click)="clearAll()">Clear filters</button>
         </div>
       } @else {
-        <ul class="grid">
+        <!-- The last answer stays up, dimmed, while a newer question is out. -->
+        <ul class="grid" [class.refreshing]="recipes.refreshing()" [attr.aria-busy]="recipes.refreshing()">
           @for (recipe of recipes.pageResults(); track recipe.slug; let i = $index) {
             <li class="card">
               <!-- The photo is a bigger target for the title's link, so it is
@@ -354,7 +355,7 @@
           <app-pager
             [page]="recipes.currentPage()"
             [pageCount]="recipes.pageCount()"
-            [total]="results().length"
+            [total]="recipes.total()"
             [pageSize]="pageSize"
             (pageChange)="goToPage($event)"
           />

@@ -1,7 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { CookbookRepository } from '../cookbook-repository';
 import { Cookbook } from '../model/cookbooks.model';
-import { Recipe } from '../model/recipes.model';
 import { RecipeStore } from './recipe.store';
 
 /**
@@ -15,9 +14,10 @@ import { RecipeStore } from './recipe.store';
  * recipe that carried it and readers skip ids that resolve to nothing, so a
  * delete is one API call rather than a cascade that could half-finish over the
  * network. The dependency still runs CookbookStore → RecipeStore, never the
- * reverse, because the derived views (`recipesIn`, `countIn`) need both.
- * RecipeStore stays ignorant of cookbooks, handling `cookbooks` as an opaque
- * string list exactly as it handles `tags`.
+ * reverse: `countIn` reads the library summary, and a cookbook made or deleted
+ * tells RecipeStore its counts are stale. RecipeStore stays ignorant of
+ * cookbooks, handling `cookbooks` as an opaque string list exactly as it
+ * handles `tags`; which ones still exist is the API's business.
  *
  * Writes go to the API first and the signal changes only once it has answered,
  * so a rejected write leaves what is on screen matching what is stored.
@@ -73,14 +73,9 @@ export class CookbookStore {
     return this._cookbooks().find((c) => c.id === id);
   }
 
-  /** The recipes filed in a cookbook. */
-  recipesIn(id: string): Recipe[] {
-    return this.recipes.inCookbook(id);
-  }
-
-  /** How many recipes are filed in a cookbook, for a picker's subtitle. */
+  /** How many recipes are filed in a cookbook, for a picker's subtitle, once the library summary is in. */
   countIn(id: string): number {
-    return this.recipesIn(id).length;
+    return this.recipes.countIn(id);
   }
 
   /**
@@ -93,6 +88,7 @@ export class CookbookStore {
     const id = this.uniqueId(cookbook.id);
     const stored = await this.repo.create({ ...cookbook, id });
     this.setCookbooks([...this._cookbooks(), stored]);
+    this.recipes.cookbooksChanged();
     return id;
   }
 
@@ -120,13 +116,13 @@ export class CookbookStore {
   async remove(id: string): Promise<boolean> {
     const removed = await this.repo.remove(id);
     this.setCookbooks(this._cookbooks().filter((c) => c.id !== id));
+    // Its recipes may now be filed in no cookbook that exists.
+    this.recipes.cookbooksChanged();
     return removed;
   }
 
-  /** The list, and the recipe store told which ids now exist (see RecipeStore.cookbookIds). */
   private setCookbooks(list: readonly Cookbook[]): void {
     this._cookbooks.set(list);
-    this.recipes.cookbookIds.set(new Set(list.map((c) => c.id)));
   }
 
   private uniqueId(desired: string): string {

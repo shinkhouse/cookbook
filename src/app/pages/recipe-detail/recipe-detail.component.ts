@@ -1,6 +1,6 @@
 import { DOCUMENT, DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Component, computed, inject, input, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
@@ -83,8 +83,16 @@ export class RecipeDetailComponent {
 
   protected readonly recipe = computed(() => this.recipes.bySlug(this.slug()));
 
-  /** 'loading' until the collection arrives; "not found" is only true after that. */
-  protected readonly status = this.recipes.status;
+  /** 'loading' until the recipe arrives; "not found" is only true after that. */
+  protected readonly status = computed(() => this.recipes.statusOf(this.slug()));
+
+  constructor() {
+    // The recipe and its components, by slug: the app does not hold the collection.
+    effect(() => {
+      const slug = this.slug();
+      untracked(() => void this.recipes.open(slug));
+    });
+  }
 
   /** Archiving is a write, so only a writable build offers it. */
   protected readonly writable = this.recipes.writable;
@@ -237,7 +245,7 @@ export class RecipeDetailComponent {
 
   /** Try again after a failed first load. */
   protected retry(): void {
-    void this.recipes.load();
+    void this.recipes.open(this.slug(), { force: true });
   }
 
   /** "Just one step for 8 ingredients.", for the note under a thin method. */

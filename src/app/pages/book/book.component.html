@@ -1,5 +1,12 @@
 @if (!loaded()) {
   <p class="book-loading">Loading the recipes…</p>
+} @else if (failed()) {
+  <section class="book-choose" role="alert">
+    <p class="choose-problem">
+      Couldn't get {{ chosen()?.name }}'s recipes. A cookbook of more than 2,500 can't be printed as one book.
+    </p>
+    <a routerLink="." [queryParams]="{ cookbook: null }" queryParamsHandling="merge">Choose another cookbook</a>
+  </section>
 } @else if (chosen(); as book) {
   <div class="book-tools">
     <a class="tools-back" routerLink="." [queryParams]="{ cookbook: null }" queryParamsHandling="merge">
@@ -82,7 +89,7 @@
             [attr.data-cookbook-id]="c.book.id"
           >
             <span class="choose-name">{{ c.book.name }}</span>
-            <span class="choose-count tnum">{{ c.count }} {{ c.count === 1 ? 'recipe' : 'recipes' }}</span>
+            <span class="choose-count tnum">{{ c.count | number }} {{ c.count === 1 ? 'recipe' : 'recipes' }}</span>
           </a>
         </li>
       } @empty {

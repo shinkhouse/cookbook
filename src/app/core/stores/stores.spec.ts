@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { Recipes } from '../mock/recipes.mock';
 import { DEFAULT_COOKBOOK_ID } from '../model/cookbooks.model';
+import { LibraryPage, LibraryQuery, LibrarySummary } from '../model/library.model';
 import { Recipe, RecipeTemplate } from '../model/recipes.model';
 import {
   FakeCookbookRepository,
@@ -8,11 +9,12 @@ import {
   provideFakeCookbooks,
   provideFakeRecipes,
 } from '../testing/fake-repositories';
+import { allResults, allSlugs } from '../testing/store-helpers';
 import { CookbookStore } from './cookbook.store';
 import { DeviceStore } from './device.store';
 import { ListStore, OTHER_AISLE, boughtKey } from './list.store';
 import { PrefsStore } from './prefs.store';
-import { NO_COOKBOOK, RecipeStore, tagLabel } from './recipe.store';
+import { NO_COOKBOOK, PAGE_SIZE, RecipeStore, tagLabel } from './recipe.store';
 
 /** A complete recipe; the fixtures below each take one thing away. */
 function fixture(slug: string, over: Partial<Recipe> = {}): Recipe {
@@ -53,6 +55,35 @@ function conflict(): Error {
   return Object.assign(new Error('conflict'), { status: 409 });
 }
 
+/** Lets the API answers settle: the fake answers in microtasks. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve));
+}
+
+/**
+ * A fake whose next `query` waits until `release()`, for the tests about an
+ * answer that is slow to come back.
+ */
+class HoldingRepository extends FakeRecipeRepository {
+  private gate: Promise<void> | null = null;
+  private opener: (() => void) | null = null;
+
+  hold(): void {
+    this.gate = new Promise<void>((resolve) => (this.opener = resolve));
+  }
+
+  release(): void {
+    this.opener?.();
+  }
+
+  override async query(query: LibraryQuery): Promise<LibraryPage> {
+    const gate = this.gate;
+    this.gate = null;
+    if (gate) await gate;
+    return super.query(query);
+  }
+}
+
 describe('RecipeStore', () => {
   let store: RecipeStore;
 
@@ -60,13 +91,16 @@ describe('RecipeStore', () => {
     localStorage.clear();
     TestBed.configureTestingModule({ providers: [provideFakeRecipes()] });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
+    // Walks every page, so every recipe is in the store's cache.
+    await allResults(store);
+    await store.loadSummary();
   });
 
   afterEach(() => localStorage.clear());
 
-  it('returns every recipe with no filter applied', () => {
-    expect(store.results().length).toBe(store.recipes().length);
+  it('returns every recipe with no filter applied', async () => {
+    expect((await allResults(store)).length).toBe(Recipes.length);
+    expect(store.total()).toBe(Recipes.length);
   });
 
   it('groups tags into facets for the filter controls', () => {
@@ -86,66 +120,67 @@ describe('RecipeStore', () => {
     expect(new Set(tags).size).toBe(tags.length);
   });
 
-  it('matches on title', () => {
+  it('matches on title', async () => {
     store.setQuery('spaghetti');
-    expect(store.results().map((r) => r.slug)).toContain('grandmas-spaghetti');
+    expect(await allSlugs(store)).toContain('grandmas-spaghetti');
   });
 
-  it('matches on an ingredient name, which is the point of the feature', () => {
+  it('matches on an ingredient name, which is the point of the feature', async () => {
     store.setQuery('feta');
-    const slugs = store.results().map((r) => r.slug);
-    expect(slugs).toContain('spicy-shrimp-pasta-in-tomato-cream-sauce');
+    const results = await allResults(store);
+    expect(results.map((r) => r.slug)).toContain('spicy-shrimp-pasta-in-tomato-cream-sauce');
     // The word appears in no title and no tag, so only the ingredient match
     // could have found it.
-    expect(store.results().every((r) => !r.title.toLowerCase().includes('feta'))).toBe(true);
+    expect(results.every((r) => !r.title.toLowerCase().includes('feta'))).toBe(true);
   });
 
-  it('matches on a tag', () => {
+  it('matches on a tag', async () => {
     store.setQuery('dessert');
-    expect(store.results().map((r) => r.slug)).toContain('vanilla-crème-brûlée');
+    expect(await allSlugs(store)).toContain('vanilla-crème-brûlée');
   });
 
-  it('is case and whitespace insensitive', () => {
+  it('is case and whitespace insensitive', async () => {
     store.setQuery('  SPAGHETTI  ');
-    expect(store.results().map((r) => r.slug)).toContain('grandmas-spaghetti');
+    expect(await allSlugs(store)).toContain('grandmas-spaghetti');
   });
 
-  it('returns nothing for a query that matches nothing', () => {
+  it('returns nothing for a query that matches nothing', async () => {
     store.setQuery('zzzzz-not-a-food');
-    expect(store.results()).toEqual([]);
+    expect(await allResults(store)).toEqual([]);
+    expect(store.total()).toBe(0);
   });
 
-  it('filters by a selected tag', () => {
+  it('filters by a selected tag', async () => {
     store.toggleTag('dessert');
-    expect(store.results().every((r) => r.tags.includes('dessert'))).toBe(true);
-    expect(store.results().length).toBeGreaterThan(0);
+    const results = await allResults(store);
+    expect(results.every((r) => r.tags.includes('dessert'))).toBe(true);
+    expect(results.length).toBeGreaterThan(0);
   });
 
-  it('widens when two tags in the same facet are selected', () => {
+  it('widens when two tags in the same facet are selected', async () => {
     store.toggleTag('dessert');
-    const desserts = store.results().length;
+    const desserts = (await allResults(store)).length;
     store.toggleTag('breakfast');
-    const either = store.results().length;
+    const either = await allResults(store);
     // Same facet, so this is dessert OR breakfast — never fewer results.
-    expect(either).toBeGreaterThan(desserts);
-    expect(store.results().every((r) =>
-      r.tags.includes('dessert') || r.tags.includes('breakfast'))).toBe(true);
+    expect(either.length).toBeGreaterThan(desserts);
+    expect(either.every((r) => r.tags.includes('dessert') || r.tags.includes('breakfast'))).toBe(true);
   });
 
-  it('narrows when tags from different facets are selected', () => {
+  it('narrows when tags from different facets are selected', async () => {
     store.toggleTag('dinner');
-    const dinners = store.results().length;
+    const dinners = (await allResults(store)).length;
     store.toggleTag('italian');
-    expect(store.results().length).toBeLessThan(dinners);
-    expect(store.results().every((r) =>
-      r.tags.includes('dinner') && r.tags.includes('italian'))).toBe(true);
+    const both = await allResults(store);
+    expect(both.length).toBeLessThan(dinners);
+    expect(both.every((r) => r.tags.includes('dinner') && r.tags.includes('italian'))).toBe(true);
   });
 
-  it('untoggles a tag', () => {
+  it('untoggles a tag', async () => {
     store.toggleTag('dessert');
     store.toggleTag('dessert');
     expect(store.selectedCount()).toBe(0);
-    expect(store.results().length).toBe(store.recipes().length);
+    expect((await allResults(store)).length).toBe(Recipes.length);
   });
 
   it('clears one facet without disturbing the others', () => {
@@ -173,30 +208,31 @@ describe('RecipeStore', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository(GAP_FIXTURES))],
     });
     const gapped = TestBed.inject(RecipeStore);
-    await gapped.whenLoaded();
+    await gapped.loadSummary();
     const gaps = gapped.facets().find((f) => f.id === 'gaps')!;
     expect(gaps.kind).toBe('gap');
 
     gapped.toggleOption(gaps, 'method');
-    expect(gapped.results().map((r) => r.slug)).toEqual(['no-method']);
+    expect(await allSlugs(gapped)).toEqual(['no-method']);
   });
 
-  it('widens within the gap facet, as the tag facets do', () => {
+  it('widens within the gap facet, as the tag facets do', async () => {
     const gaps = store.facets().find((f) => f.id === 'gaps')!;
     store.toggleOption(gaps, 'method');
-    const method = store.results().length;
+    const method = (await allResults(store)).length;
     store.toggleOption(gaps, 'photo');
     // method OR photo, so never fewer.
-    expect(store.results().length).toBeGreaterThan(method);
+    expect((await allResults(store)).length).toBeGreaterThan(method);
   });
 
-  it('narrows a gap against a tag, since they are different facets', () => {
+  it('narrows a gap against a tag, since they are different facets', async () => {
     const gaps = store.facets().find((f) => f.id === 'gaps')!;
     store.toggleOption(gaps, 'photo');
-    const photoless = store.results().length;
+    const photoless = (await allResults(store)).length;
     store.toggleTag('dinner');
-    expect(store.results().length).toBeLessThan(photoless);
-    for (const r of store.results()) {
+    const both = await allResults(store);
+    expect(both.length).toBeLessThan(photoless);
+    for (const r of both) {
       expect(r.tags).toContain('dinner');
       expect(r.photo).toBeFalsy();
     }
@@ -208,9 +244,9 @@ describe('RecipeStore', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository(GAP_FIXTURES))],
     });
     const gapped = TestBed.inject(RecipeStore);
-    await gapped.whenLoaded();
+    expect(gapped.gapCounts()).toEqual({ method: 0, steps: 0, photo: 0 });
+    await gapped.loadSummary();
     expect(gapped.gapCounts()).toEqual({ method: 1, steps: 1, photo: 1 });
-    expect(gapped.needsWorkCount()).toBe(3);
   });
 
   it('clears the gap facet without disturbing the tag facets', () => {
@@ -230,16 +266,24 @@ describe('RecipeStore', () => {
     expect(store.selectedCount()).toBe(0);
   });
 
-  it('combines a tag filter with a query', () => {
+  it('combines a tag filter with a query', async () => {
     store.toggleTag('dinner');
     store.setQuery('chicken');
-    for (const r of store.results()) {
+    const results = await allResults(store);
+    expect(results.length).toBeGreaterThan(0);
+    for (const r of results) {
       expect(r.tags).toContain('dinner');
     }
   });
 
-  it('names the most-cooked recipe for the library header', () => {
-    expect(store.mostCooked()?.slug).toBe('grandmas-spaghetti');
+  it('sends the selection grouped by facet: OR within a facet, AND across facets', () => {
+    store.toggleTag('dinner');
+    store.toggleTag('lunch');
+    store.toggleTag('italian');
+    const groups = store.filters().tagGroups.map((g) => [...g].sort());
+    expect(groups).toContain(['dinner', 'lunch']);
+    expect(groups).toContain(['italian']);
+    expect(groups.length).toBe(2);
   });
 
   it('finds a recipe by slug, and nothing for an unknown one', () => {
@@ -270,38 +314,52 @@ describe('RecipeStore lifecycle and writes', () => {
     return TestBed.inject(RecipeStore);
   }
 
-  it('is loading until the repository answers, then ready', async () => {
+  it('is loading until the first answer, then ready', async () => {
     const fresh = setup();
     expect(fresh.status()).toBe('loading');
-    expect(fresh.recipes()).toEqual([]);
+    expect(fresh.pageResults()).toEqual([]);
     await fresh.whenLoaded();
     expect(fresh.status()).toBe('ready');
-    expect(fresh.recipes().length).toBe(Recipes.length);
+    expect(fresh.total()).toBe(Recipes.length);
+    expect(fresh.pageResults().length).toBe(PAGE_SIZE);
   });
 
-  it('ends in error when the first load fails, and recovers on a retry', async () => {
+  it('asks for nothing until something wants the library', async () => {
+    const fake = new FakeRecipeRepository();
+    setup(fake);
+    TestBed.tick();
+    await settle();
+    expect(fake.calls.query).toBe(0);
+    expect(fake.calls.summary).toBe(0);
+  });
+
+  it('ends in error when the first answer fails, and recovers on a retry', async () => {
     const fake = new FakeRecipeRepository();
     fake.failNext(new Error('down'));
     const fresh = setup(fake);
     await fresh.whenLoaded();
     expect(fresh.status()).toBe('error');
-    expect(fresh.recipes()).toEqual([]);
+    expect(fresh.pageResults()).toEqual([]);
 
     await fresh.load();
     expect(fresh.status()).toBe('ready');
-    expect(fresh.recipes().length).toBe(Recipes.length);
+    expect(fresh.total()).toBe(Recipes.length);
   });
 
-  it('shares one load between callers while it is in flight', async () => {
+  it('shares one request between callers waiting on the same question', async () => {
     const fake = new FakeRecipeRepository();
-    const list = spyOn(fake, 'list').and.callThrough();
     const fresh = setup(fake);
-    // The constructor has already started the first load.
-    const a = fresh.load();
-    const b = fresh.load();
-    expect(b).toBe(a);
-    await a;
-    expect(list).toHaveBeenCalledTimes(1);
+    await Promise.all([fresh.whenLoaded(), fresh.whenLoaded()]);
+    await fresh.whenLoaded();
+    expect(fake.calls.query).toBe(1);
+  });
+
+  it('asks again on a retry even when the question has not changed', async () => {
+    const fake = new FakeRecipeRepository();
+    const fresh = setup(fake);
+    await fresh.whenLoaded();
+    await fresh.load();
+    expect(fake.calls.query).toBe(2);
   });
 
   it('mirrors the repository writable flag', () => {
@@ -310,77 +368,78 @@ describe('RecipeStore lifecycle and writes', () => {
 
   it('adds a recipe and keeps it', async () => {
     const store = setup();
-    await store.whenLoaded();
     const slug = await store.add(fixture('weeknight-dal', { title: 'Weeknight Dal' }));
     expect(slug).toBe('weeknight-dal');
     expect(store.bySlug('weeknight-dal')?.title).toBe('Weeknight Dal');
-    expect(store.recipes().length).toBe(Recipes.length + 1);
+    expect((await allResults(store)).length).toBe(Recipes.length + 1);
   });
 
-  it('suffixes a slug that is already taken, and keeps both', async () => {
+  it('files a taken slug under the next free one, as the API does, and keeps both', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await allResults(store);
     const slug = await store.add(fixture('grandmas-chili', { title: 'My Chili' }));
     expect(slug).toBe('grandmas-chili-2');
     expect(store.bySlug('grandmas-chili')?.title).toBe("Grandma's Chili");
     expect(store.bySlug('grandmas-chili-2')?.title).toBe('My Chili');
   });
 
-  it('rejects an add the server calls a conflict, leaving the list untouched', async () => {
+  it('rejects an add the server refuses, leaving everything untouched', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
-    const before = store.recipes();
+    const before = await allSlugs(store);
 
     const error = conflict();
     fake.failNext(error);
     await expectAsync(store.add(fixture('weeknight-dal'))).toBeRejectedWith(error);
-    // No retry under another suffix: the signal and the fake both stay as they were.
-    expect(store.recipes()).toBe(before);
+    // No retry under another suffix: the cache and the server both stay as they were.
+    expect(store.bySlug('weeknight-dal')).toBeUndefined();
     expect(store.bySlug('weeknight-dal-2')).toBeUndefined();
+    expect(fake.stored().length).toBe(Recipes.length);
+    expect(await allSlugs(store)).toEqual(before);
   });
 
   it('removes a recipe', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await allResults(store);
     expect(await store.remove('grandmas-chili')).toBe(true);
     expect(store.bySlug('grandmas-chili')).toBeUndefined();
+    expect(await allSlugs(store)).not.toContain('grandmas-chili');
   });
 
   it('reports false when removing a slug that is not there', async () => {
     const store = setup();
-    await store.whenLoaded();
     expect(await store.remove('no-such-recipe')).toBe(false);
   });
 
-  it('leaves the list untouched when a remove is rejected', async () => {
+  it('leaves everything untouched when a remove is rejected', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
-    const before = store.recipes();
+    const before = await allSlugs(store);
+    const chili = store.bySlug('grandmas-chili');
     fake.failNext(new Error('x'));
     await expectAsync(store.remove('grandmas-chili')).toBeRejected();
-    expect(store.recipes()).toBe(before);
+    expect(store.bySlug('grandmas-chili')).toBe(chili);
+    expect(await allSlugs(store)).toEqual(before);
   });
 
   it('updates a recipe in place', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await allResults(store);
     const existing = store.bySlug('grandmas-chili')!;
     expect(await store.update({ ...existing, title: 'Chili, Revised' })).toBe(true);
     expect(store.bySlug('grandmas-chili')?.title).toBe('Chili, Revised');
+    // A slug the store has never had is not sent at all.
     expect(await store.update({ ...existing, slug: 'ghost' })).toBe(false);
   });
 
-  it('leaves the list untouched when an update is rejected', async () => {
+  it('leaves the recipe untouched when an update is rejected', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
-    const before = store.recipes();
+    await allResults(store);
     const existing = store.bySlug('grandmas-chili')!;
     fake.failNext(new Error('x'));
     await expectAsync(store.update({ ...existing, cooked: 99 })).toBeRejected();
-    expect(store.recipes()).toBe(before);
+    expect(store.bySlug('grandmas-chili')).toBe(existing);
   });
 
   describe('archiving', () => {
@@ -390,58 +449,131 @@ describe('RecipeStore lifecycle and writes', () => {
         { ...fixture('gone', { title: 'Gone', tags: ['rareTag'], cookbooks: ['c1'] }), archived: true },
       ];
       const store = setup(new FakeRecipeRepository(seed));
-      await store.whenLoaded();
-      expect(store.recipes().map((r) => r.slug)).toEqual(['kept']);
-      expect(store.results().map((r) => r.slug)).toEqual(['kept']);
+      expect(await allSlugs(store)).toEqual(['kept']);
       expect(store.bySlug('gone')).toBeUndefined();
-      expect(store.inCookbook('c1').map((r) => r.slug)).toEqual(['kept']);
+      // Opened by slug, it is not there either, though the writable API sends it.
+      expect(await store.open('gone')).toBeNull();
+      expect(store.bySlug('gone')).toBeUndefined();
+      expect((await store.inCookbook('c1')).map((r) => r.slug)).toEqual(['kept']);
+      await store.loadSummary();
       expect(store.tags()).not.toContain('raretag');
       expect(store.facets().flatMap((f) => f.options)).not.toContain('raretag');
+      expect(store.countIn('c1')).toBe(1);
     });
 
     it('suffixes a new slug that belongs to an archived recipe', async () => {
       const seed = [{ ...fixture('soup', { title: 'Soup' }), archived: true }];
-      const fake = new FakeRecipeRepository(seed);
-      const store = setup(fake);
-      await store.whenLoaded();
+      const store = setup(new FakeRecipeRepository(seed));
       expect(await store.add(fixture('soup', { title: 'Soup' }))).toBe('soup-2');
     });
 
     it('sends archived: true and drops the recipe from view', async () => {
       const fake = new FakeRecipeRepository();
       const store = setup(fake);
-      await store.whenLoaded();
+      await allResults(store);
       const updateSpy = spyOn(fake, 'update').and.callThrough();
       expect(await store.archive('grandmas-chili')).toBe(true);
       expect(updateSpy.calls.mostRecent().args[0].archived).toBe(true);
       expect(store.bySlug('grandmas-chili')).toBeUndefined();
+      expect(await allSlugs(store)).not.toContain('grandmas-chili');
+    });
+
+    it('drops an archived recipe from the page on screen at once', async () => {
+      const store = setup();
+      await store.whenLoaded();
+      const first = store.pageResults()[0].slug;
+      await store.archive(first);
+      // Before the page is asked for again.
+      expect(store.pageResults().map((r) => r.slug)).not.toContain(first);
     });
 
     it('returns false for an unknown slug', async () => {
       const store = setup();
-      await store.whenLoaded();
       expect(await store.archive('no-such-recipe')).toBe(false);
     });
 
-    it('leaves the list untouched when an archive is rejected', async () => {
+    it('leaves the recipe untouched when an archive is rejected', async () => {
       const fake = new FakeRecipeRepository();
       const store = setup(fake);
-      await store.whenLoaded();
-      const before = store.recipes();
+      await allResults(store);
+      const chili = store.bySlug('grandmas-chili');
       fake.failNext(new Error('x'));
       await expectAsync(store.archive('grandmas-chili')).toBeRejected();
-      expect(store.recipes()).toBe(before);
+      expect(store.bySlug('grandmas-chili')).toBe(chili);
     });
   });
 
-  it('keeps the derived facets in step with an added recipe', async () => {
-    const store = setup();
-    await store.whenLoaded();
+  it('keeps the facets in step with an added recipe, since a write makes the summary stale', async () => {
+    const fake = new FakeRecipeRepository();
+    const store = setup(fake);
+    await store.loadSummary();
     await store.add(fixture('smoked-ribs', { title: 'Smoked Ribs', tags: ['smoky', 'dinner'] }));
-    // Tags are derived, so a new tag has to reach the filter controls. It is
-    // not in any defined group, so it belongs to the catch-all.
+    // Tags come from the API's summary, so a new tag has to reach the filter
+    // controls once it is asked for again. It is not in any defined group, so
+    // it belongs to the catch-all.
+    await store.loadSummary();
+    expect(fake.calls.summary).toBe(2);
     expect(store.tags()).toContain('smoky');
     expect(store.facets().find((f) => f.id === 'other')?.options).toContain('smoky');
+  });
+
+  it('keeps one summary while nothing has changed', async () => {
+    const fake = new FakeRecipeRepository();
+    const store = setup(fake);
+    await Promise.all([store.loadSummary(), store.loadSummary()]);
+    await store.loadSummary();
+    expect(fake.calls.summary).toBe(1);
+    await store.loadSummary(true);
+    expect(fake.calls.summary).toBe(2);
+  });
+
+  it('asks again for a summary a write made stale while it was on its way', async () => {
+    /** Answers as things stood when asked, but only once `open()` is called. */
+    class LateSummary extends FakeRecipeRepository {
+      private gate: Promise<void> | null = null;
+      open: () => void = () => undefined;
+      hold(): void {
+        this.gate = new Promise<void>((resolve) => (this.open = resolve));
+      }
+      override async summary(): Promise<LibrarySummary> {
+        const gate = this.gate;
+        this.gate = null;
+        const answer = await super.summary();
+        if (gate) await gate;
+        return answer;
+      }
+    }
+    const fake = new LateSummary();
+    const store = setup(fake);
+    fake.hold();
+    const first = store.loadSummary();
+    await store.add(fixture('smoked-ribs', { title: 'Smoked Ribs', tags: ['smoky'] }));
+    const again = store.loadSummary();
+    fake.open();
+    await first;
+    expect(store.tags()).not.toContain('smoky');
+    await again;
+    expect(fake.calls.summary).toBe(2);
+    expect(store.tags()).toContain('smoky');
+  });
+
+  it('keeps the last summary when a refresh fails', async () => {
+    const fake = new FakeRecipeRepository();
+    const store = setup(fake);
+    await store.loadSummary();
+    fake.failNext(new Error('down'));
+    expect(await store.loadSummary(true)).toBeNull();
+    expect(store.summaryStatus()).toBe('ready');
+    expect(store.tags().length).toBeGreaterThan(0);
+  });
+
+  it('says the summary failed when there never was one', async () => {
+    const fake = new FakeRecipeRepository();
+    fake.failNext(new Error('down'));
+    const store = setup(fake);
+    expect(store.summaryStatus()).toBe('loading');
+    expect(await store.loadSummary()).toBeNull();
+    expect(store.summaryStatus()).toBe('error');
   });
 });
 
@@ -455,7 +587,7 @@ describe('RecipeStore notes', () => {
 
   it('appends and replaces the record', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await store.open(SLUG);
     const before = store.bySlug(SLUG)!.notes.length;
     expect(await store.addNote(SLUG, '  less salt  ')).toBeTrue();
     const notes = store.bySlug(SLUG)!.notes;
@@ -467,21 +599,21 @@ describe('RecipeStore notes', () => {
     const fake = new FakeRecipeRepository();
     const spy = spyOn(fake, 'addNote').and.callThrough();
     const store = setup(fake);
-    await store.whenLoaded();
+    await store.open(SLUG);
     expect(await store.addNote(SLUG, '   ')).toBeFalse();
     expect(spy).not.toHaveBeenCalled();
   });
 
   it('is false when the recipe is gone', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await store.open('nope');
     expect(await store.addNote('nope', 'x')).toBeFalse();
   });
 
   it('locks the device on 403 and rethrows', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
+    await store.open(SLUG);
     const lock = spyOn(TestBed.inject(DeviceStore), 'lock');
     const error = { status: 403 };
     fake.failNext(error);
@@ -492,7 +624,7 @@ describe('RecipeStore notes', () => {
   it('records the lockout wait on 429 and rethrows', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
+    await store.open(SLUG);
     const record = spyOn(TestBed.inject(DeviceStore), 'recordLockout');
     const error = { status: 429 };
     fake.failNext(error);
@@ -511,7 +643,7 @@ describe('RecipeStore markCooked', () => {
 
   it('replaces the record with the server copy', async () => {
     const store = setup();
-    await store.whenLoaded();
+    await store.open(SLUG);
     const before = store.bySlug(SLUG)!.cooked;
     expect(await store.markCooked(SLUG)).toBeTrue();
     expect(store.bySlug(SLUG)!.cooked).toBe(before + 1);
@@ -520,14 +652,13 @@ describe('RecipeStore markCooked', () => {
 
   it('is false when the recipe is gone', async () => {
     const store = setup();
-    await store.whenLoaded();
     expect(await store.markCooked('nope')).toBeFalse();
   });
 
   it('locks the device on 403 and rethrows', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
+    await store.open(SLUG);
     const lock = spyOn(TestBed.inject(DeviceStore), 'lock');
     const error = { status: 403 };
     fake.failNext(error);
@@ -538,7 +669,7 @@ describe('RecipeStore markCooked', () => {
   it('records the lockout wait on 429 and rethrows', async () => {
     const fake = new FakeRecipeRepository();
     const store = setup(fake);
-    await store.whenLoaded();
+    await store.open(SLUG);
     const record = spyOn(TestBed.inject(DeviceStore), 'recordLockout');
     const error = { status: 429 };
     fake.failNext(error);
@@ -558,13 +689,15 @@ describe('RecipeStore favorites', () => {
     const fake = new FakeRecipeRepository([fixture('a'), fixture('b', { favorite: true })]);
     const spy = spyOn(fake, 'setFavorite').and.callThrough();
     const store = setup(fake);
-    await store.whenLoaded();
+    await allResults(store);
+    await store.loadSummary();
     expect(store.isFav('a')).toBeFalse();
     expect(store.favCount()).toBe(1);
 
     expect(await store.toggleFav('a')).toBeTrue();
     expect(spy).toHaveBeenCalledWith('a', true);
     expect(store.isFav('a')).toBeTrue();
+    await store.loadSummary();
     expect(store.favCount()).toBe(2);
 
     expect(await store.toggleFav('b')).toBeTrue();
@@ -572,22 +705,30 @@ describe('RecipeStore favorites', () => {
     expect(store.isFav('b')).toBeFalse();
   });
 
+  it('shows a new star on the page at once', async () => {
+    const store = setup(new FakeRecipeRepository([fixture('a'), fixture('b')]));
+    await store.whenLoaded();
+    await store.setFavorite('a', true);
+    // Before the page is asked for again.
+    expect(store.pageResults().find((r) => r.slug === 'a')?.favorite).toBeTrue();
+  });
+
   it('filters favsOnly by the server flag', async () => {
     const store = setup(
       new FakeRecipeRepository([fixture('a', { favorite: true }), fixture('b'), fixture('c', { favorite: false })]),
     );
-    await store.whenLoaded();
+    await allResults(store);
     store.toggleFavsOnly();
-    expect(store.results().map((r) => r.slug)).toEqual(['a']);
+    expect(await allSlugs(store)).toEqual(['a']);
     await store.setFavorite('b', true);
-    expect(store.results().map((r) => r.slug)).toEqual(['a', 'b']);
+    expect(await allSlugs(store)).toEqual(['a', 'b']);
   });
 
   it('is false for an unknown slug, with no request', async () => {
     const fake = new FakeRecipeRepository([fixture('a')]);
     const spy = spyOn(fake, 'setFavorite').and.callThrough();
     const store = setup(fake);
-    await store.whenLoaded();
+    await allResults(store);
     expect(await store.toggleFav('nope')).toBeFalse();
     expect(spy).not.toHaveBeenCalled();
   });
@@ -595,7 +736,7 @@ describe('RecipeStore favorites', () => {
   it('locks the device on 403, rethrows and leaves the flag alone', async () => {
     const fake = new FakeRecipeRepository([fixture('a')]);
     const store = setup(fake);
-    await store.whenLoaded();
+    await allResults(store);
     const lock = spyOn(TestBed.inject(DeviceStore), 'lock');
     const error = { status: 403 };
     fake.failNext(error);
@@ -614,13 +755,15 @@ describe('RecipeStore cookbook membership', () => {
     fake = new FakeRecipeRepository();
     TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
+    await allResults(store);
   });
 
   afterEach(() => localStorage.clear());
 
-  it('starts with every seeded recipe in the default cookbook', () => {
-    expect(store.inCookbook(DEFAULT_COOKBOOK_ID).length).toBe(store.recipes().length);
+  it('starts with every seeded recipe in the default cookbook', async () => {
+    expect((await store.inCookbook(DEFAULT_COOKBOOK_ID)).length).toBe(Recipes.length);
+    await store.loadSummary();
+    expect(store.countIn(DEFAULT_COOKBOOK_ID)).toBe(Recipes.length);
   });
 
   it('starts a newly drafted recipe unfiled rather than guessing a cookbook', () => {
@@ -638,8 +781,8 @@ describe('RecipeStore cookbook membership', () => {
   it('files the same recipe into two cookbooks at once', async () => {
     await store.addToCookbook('grandmas-chili', 'grandmas');
     await store.addToCookbook('grandmas-chili', 'bobs');
-    expect(store.inCookbook('grandmas').map((r) => r.slug)).toContain('grandmas-chili');
-    expect(store.inCookbook('bobs').map((r) => r.slug)).toContain('grandmas-chili');
+    expect((await store.inCookbook('grandmas')).map((r) => r.slug)).toContain('grandmas-chili');
+    expect((await store.inCookbook('bobs')).map((r) => r.slug)).toContain('grandmas-chili');
   });
 
   it('ignores a second filing into the same cookbook', async () => {
@@ -667,6 +810,7 @@ describe('RecipeStore cookbook membership', () => {
     expect(store.bySlug('grandmas-chili')?.cookbooks).toEqual([]);
     // The point of allowing zero cookbooks: the recipe is still yours.
     expect(store.bySlug('grandmas-chili')).toBeDefined();
+    expect(await allSlugs(store)).toContain('grandmas-chili');
   });
 
   it('reports false when unfiling from a cookbook it was never in', async () => {
@@ -686,7 +830,7 @@ describe('CookbookStore', () => {
     cookbooks = TestBed.inject(CookbookStore);
     recipes = TestBed.inject(RecipeStore);
     await cookbooks.whenLoaded();
-    await recipes.whenLoaded();
+    await allResults(recipes);
   });
 
   afterEach(() => localStorage.clear());
@@ -782,26 +926,31 @@ describe('CookbookStore', () => {
     expect(await cookbooks.rename('nope', 'Ghost')).toBe(false);
   });
 
-  it('counts the recipes filed in a cookbook', () => {
+  it('counts the recipes filed in a cookbook, once the summary is in', async () => {
+    expect(cookbooks.countIn(DEFAULT_COOKBOOK_ID)).toBe(0);
+    await recipes.loadSummary();
     expect(cookbooks.countIn(DEFAULT_COOKBOOK_ID)).toBe(72);
     expect(cookbooks.countIn('grandmas')).toBe(0);
   });
 
-  it('lists the recipes filed in a cookbook', async () => {
+  it('counts a recipe filed into a new cookbook once the summary is asked again', async () => {
+    await recipes.loadSummary();
     await cookbooks.add({ id: 'grandmas', name: "Grandma's Cookbook" });
     await recipes.addToCookbook('grandmas-chili', 'grandmas');
-    expect(cookbooks.recipesIn('grandmas').map((r) => r.slug)).toEqual(['grandmas-chili']);
+    await recipes.loadSummary();
+    expect(cookbooks.countIn('grandmas')).toBe(1);
+    expect((await recipes.inCookbook('grandmas')).map((r) => r.slug)).toEqual(['grandmas-chili']);
   });
 
   it('removes a cookbook without touching any recipe', async () => {
     await cookbooks.add({ id: 'grandmas', name: "Grandma's Cookbook" });
     await recipes.addToCookbook('grandmas-chili', 'grandmas');
-    const before = recipes.recipes().map((r) => [...r.cookbooks]);
+    const before = (await allResults(recipes)).map((r) => [...r.cookbooks]);
 
     expect(await cookbooks.remove('grandmas')).toBe(true);
     expect(cookbooks.byId('grandmas')).toBeUndefined();
     // Spec §4: readers skip dangling ids, so the recipes keep theirs.
-    expect(recipes.recipes().map((r) => [...r.cookbooks])).toEqual(before);
+    expect((await allResults(recipes)).map((r) => [...r.cookbooks])).toEqual(before);
     expect(recipes.bySlug('grandmas-chili')?.cookbooks).toContain('grandmas');
   });
 
@@ -809,12 +958,18 @@ describe('CookbookStore', () => {
     expect(await cookbooks.remove('nope')).toBe(false);
   });
 
-  it('keeps the recipe store told which cookbooks exist', async () => {
-    expect([...recipes.cookbookIds()!]).toEqual([DEFAULT_COOKBOOK_ID]);
+  it("counts a deleted cookbook's only recipes as unfiled", async () => {
     await cookbooks.add({ id: 'grandmas', name: "Grandma's Cookbook" });
-    expect(recipes.cookbookIds()!.has('grandmas')).toBe(true);
+    await recipes.removeFromCookbook('grandmas-chili', DEFAULT_COOKBOOK_ID);
+    await recipes.addToCookbook('grandmas-chili', 'grandmas');
+    expect((await recipes.loadSummary())?.unfiled).toBe(0);
+
     await cookbooks.remove('grandmas');
-    expect(recipes.cookbookIds()!.has('grandmas')).toBe(false);
+    // The delete makes the summary stale, so asking again counts it.
+    expect((await recipes.loadSummary())?.unfiled).toBe(1);
+    expect(recipes.unfiledCount()).toBe(1);
+    recipes.selectedCookbooks.set(new Set([NO_COOKBOOK]));
+    expect(await allSlugs(recipes)).toEqual(['grandmas-chili']);
   });
 });
 
@@ -901,7 +1056,7 @@ describe('ListStore', () => {
     TestBed.configureTestingModule({ providers: [provideFakeRecipes()] });
     list = TestBed.inject(ListStore);
     recipes = TestBed.inject(RecipeStore);
-    await recipes.whenLoaded();
+    await allResults(recipes);
   });
 
   afterEach(() => localStorage.clear());
@@ -1012,10 +1167,32 @@ describe('ListStore', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({ providers: [provideFakeRecipes()] });
     const fresh = TestBed.inject(ListStore);
-    await TestBed.inject(RecipeStore).whenLoaded();
+    TestBed.tick();
+    await settle();
     expect(fresh.cart()).toEqual(['deleted-recipe']);
     expect(() => fresh.groups()).not.toThrow();
     expect(fresh.totalItems()).toBe(0);
+  });
+
+  it('loads the recipes on the list by slug, without the library', async () => {
+    localStorage.setItem('cookbook.cart', JSON.stringify(['grandmas-chili']));
+    TestBed.resetTestingModule();
+    const fake = new FakeRecipeRepository();
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
+    const fresh = TestBed.inject(ListStore);
+    expect(fresh.totalItems()).toBe(0);
+    TestBed.tick();
+    await settle();
+    expect(fresh.recipeCount()).toBe(1);
+    expect(fresh.totalItems()).toBeGreaterThan(0);
+    expect(fake.calls.query).toBe(0);
+
+    // A recipe added to the list from a page is already here: no request.
+    const getMany = fake.calls.getMany;
+    fresh.addRecipe('grandmas-chili');
+    TestBed.tick();
+    await settle();
+    expect(fake.calls.getMany).toBe(getMany);
   });
 
   it('persists the cart and bought marks across a fresh injection', () => {
@@ -1145,26 +1322,27 @@ describe('RecipeStore embedded components', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository([parent, sauce]))],
     });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
+    await allResults(store);
+    await store.loadSummary();
   });
 
   afterEach(() => localStorage.clear());
 
-  it('includes component recipes in the library, search, tags, facets and counts', () => {
-    expect(store.recipes().map((r) => r.slug).sort()).toEqual(['lasagna', 'red-sauce']);
+  it('includes component recipes in the library, search, tags, facets and counts', async () => {
+    expect((await allSlugs(store)).sort()).toEqual(['lasagna', 'red-sauce']);
     store.setQuery('tomatoes');
-    expect(store.results().map((r) => r.slug)).toContain('red-sauce');
+    expect(await allSlugs(store)).toContain('red-sauce');
     expect(store.tags()).toContain('sauce');
     expect(store.gapCounts()['photo']).toBeGreaterThan(0);
-    expect(store.needsWorkCount()).toBeGreaterThan(0);
-    expect(store.inCookbook(DEFAULT_COOKBOOK_ID).map((r) => r.slug)).toContain('red-sauce');
+    expect((await store.inCookbook(DEFAULT_COOKBOOK_ID)).map((r) => r.slug)).toContain('red-sauce');
+    expect(store.countIn(DEFAULT_COOKBOOK_ID)).toBe(2);
   });
 
   it('keeps an archived component out of the library and search', async () => {
     await store.archive('red-sauce');
-    expect(store.recipes().map((r) => r.slug)).toEqual(['lasagna']);
+    expect(await allSlugs(store)).toEqual(['lasagna']);
     store.setQuery('tomatoes');
-    expect(store.results()).toEqual([]);
+    expect(await allResults(store)).toEqual([]);
   });
 
   it('still resolves a component by slug', () => {
@@ -1177,14 +1355,16 @@ describe('RecipeStore embedded components', () => {
     expect(parts[0].label).toBe('For the sauce');
   });
 
-  it('labels a component with its title when no label is given', () => {
+  it('labels a component with its title when no label is given', async () => {
     const bare = fixture('bare', { components: [{ slug: 'red-sauce' }] });
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [provideFakeRecipes(new FakeRecipeRepository([bare, sauce]))],
     });
     const s = TestBed.inject(RecipeStore);
-    return s.whenLoaded().then(() => expect(s.componentsOf('bare')[0].label).toBe('Red sauce'));
+    // Opening the parent brings its components with it.
+    await s.open('bare');
+    expect(s.componentsOf('bare')[0].label).toBe('Red sauce');
   });
 
   it('answers an empty list for a recipe with no components or an unknown slug', () => {
@@ -1197,14 +1377,14 @@ describe('RecipeStore embedded components', () => {
     expect(store.componentsOf('lasagna')).toEqual([]);
   });
 
-  it('still lists a parent whose component slug no longer resolves', () => {
-    expect(store.recipes().some((r) => r.slug === 'lasagna')).toBe(true);
+  it('still lists a parent whose component slug no longer resolves', async () => {
+    expect(await allSlugs(store)).toContain('lasagna');
     expect(store.componentsOf('lasagna').length).toBe(1);
   });
 
   it('keeps a component in the library once its parent is archived', async () => {
     await store.archive('lasagna');
-    expect(store.recipes().map((r) => r.slug)).toEqual(['red-sauce']);
+    expect(await allSlugs(store)).toEqual(['red-sauce']);
     expect(store.bySlug('red-sauce')).toBeDefined();
   });
 });
@@ -1224,7 +1404,7 @@ describe('ListStore with embedded components', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository([parent, sauce]))],
     });
     list = TestBed.inject(ListStore);
-    await TestBed.inject(RecipeStore).whenLoaded();
+    await allResults(TestBed.inject(RecipeStore));
   });
 
   afterEach(() => localStorage.clear());
@@ -1234,6 +1414,27 @@ describe('ListStore with embedded components', () => {
     expect(list.totalItems()).toBe(2);
     const produce = list.groups().find((g) => g.aisle === 'produce')!;
     expect(produce.rows[0].name).toBe('tomatoes');
+  });
+
+  it('loads a parent\'s components along with it when only the list has it', async () => {
+    localStorage.setItem('cookbook.cart', JSON.stringify(['lasagna']));
+    TestBed.resetTestingModule();
+    const sauce = fixture('red-sauce', {
+      component: true,
+      ingredients: [{ qty: 2, unit: 'cup', name: 'tomatoes', aisle: 'produce' }],
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideFakeRecipes(
+          new FakeRecipeRepository([fixture('lasagna', { components: [{ slug: 'red-sauce' }] }), sauce]),
+        ),
+      ],
+    });
+    const fresh = TestBed.inject(ListStore);
+    TestBed.tick();
+    await settle();
+    expect(fresh.totalItems()).toBe(2);
+    expect(fresh.groups().find((g) => g.aisle === 'produce')?.rows[0].name).toBe('tomatoes');
   });
 
   it('checks off component rows independently and drops their marks with the parent', () => {
@@ -1264,7 +1465,7 @@ describe('ListStore with a component shared by two parents', () => {
     });
     list = TestBed.inject(ListStore);
     recipes = TestBed.inject(RecipeStore);
-    await recipes.whenLoaded();
+    await allResults(recipes);
     list.addRecipe('lasagna');
     list.addRecipe('pizza');
   });
@@ -1321,7 +1522,7 @@ describe('ListStore merging duplicates', () => {
     });
     list = TestBed.inject(ListStore);
     recipes = TestBed.inject(RecipeStore);
-    await recipes.whenLoaded();
+    await allResults(recipes);
   });
 
   afterEach(() => localStorage.clear());
@@ -1386,8 +1587,18 @@ describe('RecipeStore cookbook facet', () => {
 
   async function setup(recipes: Recipe[]) {
     localStorage.clear();
+    // The cookbooks exist, so none of these counts as filed in no cookbook.
     TestBed.configureTestingModule({
-      providers: [provideFakeRecipes(new FakeRecipeRepository(recipes))],
+      providers: [
+        provideFakeRecipes(new FakeRecipeRepository(recipes)),
+        provideFakeCookbooks(
+          new FakeCookbookRepository([
+            { id: 'a', name: 'A' },
+            { id: 'b', name: 'B' },
+            { id: 'Bobs', name: 'Bobs' },
+          ]),
+        ),
+      ],
     });
     store = TestBed.inject(RecipeStore);
     await store.whenLoaded();
@@ -1402,9 +1613,9 @@ describe('RecipeStore cookbook facet', () => {
       fixture('three', { cookbooks: ['b'] }),
     ]);
     store.toggleOption(facet, 'a');
-    expect(store.results().length).toBe(2);
+    expect((await allResults(store)).length).toBe(2);
     store.toggleOption(facet, 'b');
-    expect(store.results().length).toBe(3);
+    expect((await allResults(store)).length).toBe(3);
     expect(store.facetCount(facet)).toBe(2);
     expect(store.selectedCount()).toBe(2);
     store.clearFacet(facet);
@@ -1419,7 +1630,7 @@ describe('RecipeStore cookbook facet', () => {
     ]);
     store.toggleOption(facet, 'a');
     store.toggleTag('dinner');
-    expect(store.results().map((r) => r.slug)).toEqual(['one']);
+    expect(await allSlugs(store)).toEqual(['one']);
     store.reset();
     expect(store.selectedCookbooks().size).toBe(0);
   });
@@ -1428,12 +1639,13 @@ describe('RecipeStore cookbook facet', () => {
     await setup([fixture('one', { cookbooks: ['Bobs'] }), fixture('two', { cookbooks: ['a'] })]);
     store.toggleOption(facet, 'Bobs');
     expect(store.isOptionSelected(facet, 'Bobs')).toBe(true);
-    expect(store.results().map((r) => r.slug)).toEqual(['one']);
+    expect(await allSlugs(store)).toEqual(['one']);
   });
 });
 
 describe('RecipeStore surprise', () => {
   let store: RecipeStore;
+  let fake: FakeRecipeRepository;
 
   const seed = [
     fixture('first', { tags: ['soup'] }),
@@ -1443,31 +1655,44 @@ describe('RecipeStore surprise', () => {
 
   beforeEach(async () => {
     localStorage.clear();
-    TestBed.configureTestingModule({
-      providers: [provideFakeRecipes(new FakeRecipeRepository(seed))],
-    });
+    fake = new FakeRecipeRepository(seed);
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
   });
 
   afterEach(() => localStorage.clear());
 
-  it('picks from the filtered results', () => {
-    expect(store.surprise(() => 0.99)?.slug).toBe('last');
-    expect(store.surprise(() => 0)?.slug).toBe('first');
+  it('picks from the filtered results', async () => {
+    fake.rand = () => 0.99;
+    expect((await store.surprise())?.slug).toBe('last');
+    fake.rand = () => 0;
+    expect((await store.surprise())?.slug).toBe('first');
     store.setQuery('soup');
-    expect(store.surprise(() => 0.99)?.slug).toBe('first');
+    fake.rand = () => 0.99;
+    expect((await store.surprise())?.slug).toBe('first');
   });
 
-  it('never picks a component', () => {
+  it('never picks a component', async () => {
     for (const r of [0, 0.4, 0.5, 0.99]) {
-      expect(store.surprise(() => r)?.component).toBeFalsy();
+      fake.rand = () => r;
+      expect((await store.surprise())?.component).toBeFalsy();
     }
   });
 
-  it('returns null when nothing matches', () => {
+  it('returns null when nothing matches', async () => {
     store.setQuery('zzz-no-such-thing');
-    expect(store.surprise()).toBeNull();
+    expect(await store.surprise()).toBeNull();
+  });
+
+  it('keeps the pick, so its page opens without asking again', async () => {
+    fake.rand = () => 0;
+    const pick = await store.surprise();
+    expect(store.bySlug(pick!.slug)).toEqual(pick!);
+  });
+
+  it('returns null rather than failing when the API cannot be reached', async () => {
+    fake.failNext(new Error('down'));
+    expect(await store.surprise()).toBeNull();
   });
 });
 
@@ -1493,7 +1718,6 @@ describe('RecipeStore what can I make', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository(seed))],
     });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
     store.mode.set('have');
   });
 
@@ -1504,34 +1728,45 @@ describe('RecipeStore what can I make', () => {
     expect(store.mode()).toBe('search');
   });
 
-  it('ranks by covered share in have mode', () => {
+  it('sends the text as a have list, not a search', () => {
     store.setQuery('chicken, rice');
-    expect(store.results().map((r) => r.slug)).toEqual(['full', 'half', 'stew']);
+    expect(store.filters().have).toBe('chicken, rice');
+    expect(store.filters().q).toBe('');
+    store.mode.set('search');
+    expect(store.filters().q).toBe('chicken, rice');
+    expect(store.filters().have).toBe('');
+  });
+
+  it('ranks by covered share in have mode', async () => {
+    store.setQuery('chicken, rice');
+    expect(await allSlugs(store)).toEqual(['full', 'half', 'stew']);
     expect(store.coverage().get('half')).toEqual({ covered: 1, total: 2, ratio: 0.5 });
   });
 
-  it('drops recipes with no coverage and all components', () => {
+  it('drops recipes with no coverage and all components', async () => {
     store.setQuery('rice; stock');
-    const slugs = store.results().map((r) => r.slug);
+    const slugs = await allSlugs(store);
     expect(slugs).not.toContain('gravy');
     expect(slugs).not.toContain('none');
     expect(slugs).not.toContain('staples');
   });
 
-  it('still applies facets in have mode', () => {
+  it('still applies facets in have mode', async () => {
     store.setQuery('chicken');
     store.toggleTag('dinner');
-    expect(store.results().map((r) => r.slug)).toEqual(['half']);
+    expect(await allSlugs(store)).toEqual(['half']);
   });
 
-  it('counts a parent\'s component ingredients', () => {
+  it('counts a parent\'s component ingredients', async () => {
     store.setQuery('rice and stock');
+    await store.whenLoaded();
     expect(store.coverage().get('stew')).toEqual({ covered: 2, total: 4, ratio: 0.5 });
   });
 
-  it('searches as usual with nothing listed', () => {
+  it('searches as usual with nothing listed', async () => {
     store.setQuery('  ');
-    expect(store.results().length).toBe(seed.length);
+    expect((await allResults(store)).length).toBe(seed.length);
+    expect(store.coverage().size).toBe(0);
   });
 });
 
@@ -1545,7 +1780,7 @@ describe('RecipeStore full writes keep device writes', () => {
     fake = new FakeRecipeRepository([fixture(SLUG, { notes: ['first', 'second'], cooked: 2 })]);
     TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
+    await allResults(store);
     // A phone writes to the server behind this tab's back: its cache is now stale.
     await fake.addNote(SLUG, 'from the phone');
     await fake.markCooked(SLUG);
@@ -1618,38 +1853,31 @@ describe('RecipeStore stale sort', () => {
       providers: [provideFakeRecipes(new FakeRecipeRepository(seed))],
     });
     store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
   });
 
   afterEach(() => localStorage.clear());
 
-  it('orders cooked-but-undated, then oldest first, then never cooked', () => {
+  it('orders cooked-but-undated, then oldest first, then never cooked', async () => {
     store.sort.set('stale');
-    expect(store.results().map((r) => r.slug)).toEqual([
-      'undated',
-      'old',
-      'recent',
-      'never-a',
-      'never-b',
-    ]);
+    expect(await allSlugs(store)).toEqual(['undated', 'old', 'recent', 'never-a', 'never-b']);
   });
 
-  it('keeps library order by default', () => {
-    expect(store.results().map((r) => r.slug)).toEqual(seed.map((r) => r.slug));
+  it('keeps library order by default', async () => {
+    expect(await allSlugs(store)).toEqual(seed.map((r) => r.slug));
   });
 
-  it('ignores the sort in have mode', () => {
+  it('ignores the sort in have mode', async () => {
     store.mode.set('have');
     store.setQuery('water');
-    const before = store.results().map((r) => r.slug);
+    const before = await allSlugs(store);
     store.sort.set('stale');
-    expect(store.results().map((r) => r.slug)).toEqual(before);
+    expect(await allSlugs(store)).toEqual(before);
   });
 
-  it('ignores the sort in have mode with nothing listed yet', () => {
+  it('ignores the sort in have mode with nothing listed yet', async () => {
     store.mode.set('have');
     store.sort.set('stale');
-    expect(store.results().map((r) => r.slug)).toEqual(seed.map((r) => r.slug));
+    expect(await allSlugs(store)).toEqual(seed.map((r) => r.slug));
   });
 
   it('survives reset', () => {
@@ -1677,13 +1905,17 @@ describe('RecipeStore pages', () => {
 
   afterEach(() => localStorage.clear());
 
-  it('shows the results 48 at a time', () => {
+  it('shows the results 48 at a time', async () => {
+    expect(store.total()).toBe(100);
     expect(store.pageCount()).toBe(3);
     expect(store.pageResults().length).toBe(48);
     expect(store.pageResults()[0].slug).toBe('r000');
     store.page.set(2);
+    await store.whenLoaded();
+    expect(store.currentPage()).toBe(2);
     expect(store.pageResults()[0].slug).toBe('r048');
     store.page.set(3);
+    await store.whenLoaded();
     expect(store.pageResults().map((r) => r.slug)).toEqual(['r096', 'r097', 'r098', 'r099']);
   });
 
@@ -1706,49 +1938,310 @@ describe('RecipeStore pages', () => {
 
   it('stays on its page when a recipe changes, keeping within the pages there are', async () => {
     store.page.set(3);
+    await store.whenLoaded();
     await store.add(fixture('r100'));
-    expect(store.currentPage()).toBe(3);
-    store.page.set(99);
+    await store.whenLoaded();
     expect(store.currentPage()).toBe(3);
     // 101 recipes now, so the last page holds five.
+    expect(store.pageResults().length).toBe(5);
+    // Past the end, the API answers the last page and says so.
+    store.page.set(99);
+    await store.whenLoaded();
+    expect(store.currentPage()).toBe(3);
     expect(store.pageResults().length).toBe(5);
   });
 });
 
 describe('RecipeStore recipes in no cookbook', () => {
+  const seed = [
+    fixture('filed', { cookbooks: [DEFAULT_COOKBOOK_ID] }),
+    fixture('loose', { cookbooks: [] }),
+    fixture('orphan', { cookbooks: ['deleted-book'] }),
+  ];
   let store: RecipeStore;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     localStorage.clear();
-    TestBed.configureTestingModule({
-      providers: [
-        provideFakeRecipes(
-          new FakeRecipeRepository([
-            fixture('filed', { cookbooks: [DEFAULT_COOKBOOK_ID] }),
-            fixture('loose', { cookbooks: [] }),
-            fixture('orphan', { cookbooks: ['deleted-book'] }),
-          ]),
-        ),
-      ],
-    });
-    store = TestBed.inject(RecipeStore);
-    await store.whenLoaded();
   });
 
   afterEach(() => localStorage.clear());
 
-  it('counts a recipe as unfiled once none of its cookbooks exists, its ids left as they were', () => {
-    store.cookbookIds.set(new Set([DEFAULT_COOKBOOK_ID]));
+  function setup(...providers: unknown[]): void {
+    TestBed.configureTestingModule({
+      providers: [provideFakeRecipes(new FakeRecipeRepository(seed)), ...(providers as never[])],
+    });
+    store = TestBed.inject(RecipeStore);
+  }
+
+  it('counts a recipe as unfiled once none of its cookbooks exists, its ids left as they were', async () => {
+    setup();
     store.selectedCookbooks.set(new Set([NO_COOKBOOK]));
-    expect(store.results().map((r) => r.slug)).toEqual(['loose', 'orphan']);
+    expect(await allSlugs(store)).toEqual(['loose', 'orphan']);
     expect(store.bySlug('orphan')?.cookbooks).toEqual(['deleted-book']);
-    expect(store.isUnfiled(store.bySlug('filed')!)).toBe(false);
+    await store.loadSummary();
+    expect(store.unfiledCount()).toBe(2);
   });
 
-  it('chooses the recipes filed nowhere when NO_COOKBOOK is the selection', () => {
-    store.selectedCookbooks.set(new Set([NO_COOKBOOK]));
-    expect(store.results().map((r) => r.slug)).toEqual(['loose']);
+  it('chooses the recipes by cookbook, and NO_COOKBOOK alongside one widens it', async () => {
+    setup();
     store.selectedCookbooks.set(new Set([DEFAULT_COOKBOOK_ID]));
-    expect(store.results().map((r) => r.slug)).toEqual(['filed']);
+    expect(await allSlugs(store)).toEqual(['filed']);
+    store.selectedCookbooks.set(new Set([DEFAULT_COOKBOOK_ID, NO_COOKBOOK]));
+    expect(await allSlugs(store)).toEqual(['filed', 'loose', 'orphan']);
+  });
+
+  it('counts a recipe filed in a cookbook that exists as filed, until that cookbook goes', async () => {
+    const books = new FakeCookbookRepository([
+      { id: DEFAULT_COOKBOOK_ID, name: 'All Cookbooks' },
+      { id: 'deleted-book', name: 'Soon Deleted' },
+    ]);
+    setup(provideFakeCookbooks(books));
+    const cookbooks = TestBed.inject(CookbookStore);
+    await cookbooks.whenLoaded();
+    store.selectedCookbooks.set(new Set([NO_COOKBOOK]));
+    expect(await allSlugs(store)).toEqual(['loose']);
+
+    await cookbooks.remove('deleted-book');
+    expect(await allSlugs(store)).toEqual(['loose', 'orphan']);
+    expect((await store.loadSummary())?.unfiled).toBe(2);
+  });
+});
+
+describe('RecipeStore opening one recipe', () => {
+  let store: RecipeStore;
+  let fake: FakeRecipeRepository;
+
+  const sauce = fixture('red-sauce', { title: 'Red sauce', component: true });
+  const parent = fixture('lasagna', { components: [{ slug: 'red-sauce' }] });
+
+  beforeEach(() => {
+    localStorage.clear();
+    fake = new FakeRecipeRepository([parent, sauce, fixture('plain')]);
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
+    store = TestBed.inject(RecipeStore);
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it('loads a recipe and its components, without asking for the library', async () => {
+    expect(store.statusOf('lasagna')).toBe('loading');
+    expect(store.bySlug('lasagna')).toBeUndefined();
+    const opened = await store.open('lasagna');
+    expect(opened?.slug).toBe('lasagna');
+    expect(store.statusOf('lasagna')).toBe('ready');
+    expect(store.bySlug('lasagna')).toEqual(opened!);
+    expect(store.componentsOf('lasagna').map((p) => p.recipe.slug)).toEqual(['red-sauce']);
+    expect(fake.calls.query).toBe(0);
+    expect(fake.calls.summary).toBe(0);
+  });
+
+  it('is loading while the request is out', async () => {
+    const pending = store.open('plain');
+    expect(store.statusOf('plain')).toBe('loading');
+    await pending;
+    expect(store.statusOf('plain')).toBe('ready');
+  });
+
+  it('shares one request between callers opening the same recipe', async () => {
+    const [a, b] = await Promise.all([store.open('plain'), store.open('plain')]);
+    expect(a).toBe(b);
+    expect(fake.calls.get).toBe(1);
+  });
+
+  it('does not ask again for a recipe it has, unless forced', async () => {
+    await store.open('plain');
+    await store.open('plain');
+    expect(fake.calls.get).toBe(1);
+    await store.open('plain', { force: true });
+    expect(fake.calls.get).toBe(2);
+  });
+
+  it('asks for a recipe from a page again if its components are missing', async () => {
+    store.setQuery('lasagna');
+    await store.whenLoaded();
+    expect(store.bySlug('lasagna')).toBeDefined();
+    expect(store.componentsOf('lasagna')).toEqual([]);
+    // Cached by the page and never opened: there is a recipe to show.
+    expect(store.statusOf('lasagna')).toBe('ready');
+    const pending = store.open('lasagna');
+    // Its parts are on their way, so a page waiting on them is still loading.
+    expect(store.statusOf('lasagna')).toBe('loading');
+    await pending;
+    expect(store.statusOf('lasagna')).toBe('ready');
+    expect(store.componentsOf('lasagna').map((p) => p.recipe.slug)).toEqual(['red-sauce']);
+  });
+
+  it('is an error, not ready, when a recipe from a page cannot fetch its parts', async () => {
+    store.setQuery('lasagna');
+    await store.whenLoaded();
+    fake.failNextGet(new Error('down'));
+    expect(await store.open('lasagna')).toBeNull();
+    expect(store.statusOf('lasagna')).toBe('error');
+    // The page's copy is still there; a forced retry brings the parts.
+    expect(store.bySlug('lasagna')).toBeDefined();
+    expect((await store.open('lasagna', { force: true }))?.slug).toBe('lasagna');
+    expect(store.statusOf('lasagna')).toBe('ready');
+  });
+
+  it('is ready with no recipe for an unknown slug', async () => {
+    expect(await store.open('nope')).toBeNull();
+    expect(store.statusOf('nope')).toBe('ready');
+    expect(store.bySlug('nope')).toBeUndefined();
+  });
+
+  it('is an error when the API cannot be reached, and a forced retry recovers', async () => {
+    fake.failNextGet(new Error('down'));
+    expect(await store.open('plain')).toBeNull();
+    expect(store.statusOf('plain')).toBe('error');
+    expect((await store.open('plain', { force: true }))?.slug).toBe('plain');
+    expect(store.statusOf('plain')).toBe('ready');
+  });
+
+  it('forgets a recipe the API no longer has when it is opened again', async () => {
+    await store.open('plain');
+    await fake.remove('plain');
+    expect(await store.open('plain', { force: true })).toBeNull();
+    expect(store.bySlug('plain')).toBeUndefined();
+  });
+
+  it('loads only the recipes it does not have yet for a list of slugs, with their components', async () => {
+    await store.open('plain');
+    const getMany = spyOn(fake, 'getMany').and.callThrough();
+    expect(await store.ensure(['plain', 'lasagna', 'lasagna', 'gone'])).toBeTrue();
+    expect(getMany.calls.first().args[0]).toEqual(['lasagna', 'gone']);
+    expect(store.componentsOf('lasagna').map((p) => p.recipe.slug)).toEqual(['red-sauce']);
+
+    getMany.calls.reset();
+    expect(await store.ensure(['plain', 'lasagna', 'red-sauce'])).toBeTrue();
+    expect(getMany).not.toHaveBeenCalled();
+  });
+
+  it('says false for a list it could not load', async () => {
+    fake.failNext(new Error('down'));
+    expect(await store.ensure(['plain'])).toBeFalse();
+    expect(store.bySlug('plain')).toBeUndefined();
+  });
+});
+
+describe('RecipeStore asking the library', () => {
+  let store: RecipeStore;
+  let fake: HoldingRepository;
+
+  /** True for a recipe the text "chili" finds: in its title, a tag or an ingredient. */
+  const mentionsChili = (r: Recipe) =>
+    r.title.toLowerCase().includes('chili') ||
+    r.tags.some((t) => t.includes('chili')) ||
+    r.ingredients.some((i) => i.name.toLowerCase().includes('chili'));
+
+  beforeEach(() => {
+    localStorage.clear();
+    fake = new HoldingRepository();
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(fake)] });
+    store = TestBed.inject(RecipeStore);
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it("lets a newer question's answer win over an older, slower one", async () => {
+    fake.hold();
+    const first = store.whenLoaded();
+    expect(store.status()).toBe('loading');
+
+    store.setQuery('chili');
+    await store.whenLoaded();
+    const chili = store.total();
+    expect(chili).toBeGreaterThan(0);
+    expect(chili).toBeLessThan(Recipes.length);
+    expect(store.pageResults().every(mentionsChili)).toBeTrue();
+
+    // The first, unfiltered answer arrives last and is dropped.
+    fake.release();
+    await first;
+    expect(store.total()).toBe(chili);
+    expect(store.pageResults().every(mentionsChili)).toBeTrue();
+    expect(store.status()).toBe('ready');
+  });
+
+  it('keeps the last answer up, marked refreshing, while a newer question is out', async () => {
+    await store.whenLoaded();
+    expect(store.refreshing()).toBeFalse();
+    const shown = store.pageResults();
+
+    fake.hold();
+    store.setQuery('chili');
+    const pending = store.whenLoaded();
+    expect(store.refreshing()).toBeTrue();
+    expect(store.status()).toBe('ready');
+    expect(store.pageResults()).toEqual(shown);
+
+    fake.release();
+    await pending;
+    expect(store.refreshing()).toBeFalse();
+    expect(store.pageResults().every(mentionsChili)).toBeTrue();
+  });
+
+  it('asks by itself while watched, re-asks after a write, and stops when unwatched', async () => {
+    const unwatch = store.watchLibrary();
+    // The summary is asked for as soon as the library is watched.
+    expect(fake.calls.summary).toBe(1);
+    TestBed.tick();
+    expect(fake.calls.query).toBe(1);
+    await store.whenLoaded();
+    expect(fake.calls.query).toBe(1);
+
+    store.setQuery('chili');
+    TestBed.tick();
+    // Asked by the store itself, before anyone waited on it.
+    expect(fake.calls.query).toBe(2);
+    await store.whenLoaded();
+    expect(fake.calls.query).toBe(2);
+
+    // A write while the library is up asks for the page and summary again at once.
+    await store.toggleFav(store.pageResults()[0].slug);
+    expect(fake.calls.query).toBe(3);
+    expect(fake.calls.summary).toBe(2);
+    await store.whenLoaded();
+
+    unwatch();
+    unwatch();
+    store.setQuery('beef');
+    TestBed.tick();
+    expect(fake.calls.query).toBe(3);
+  });
+
+  it('asks a stale summary again when the library is watched again', async () => {
+    const unwatch = store.watchLibrary();
+    await store.loadSummary();
+    unwatch();
+    await store.add(fixture('new-one'));
+    // Not watched: nothing is asked yet, only marked stale.
+    expect(fake.calls.summary).toBe(1);
+    store.watchLibrary();
+    expect(fake.calls.summary).toBe(2);
+  });
+
+  it('finds a recipe a new one repeats: the same page first, else the same title', async () => {
+    TestBed.resetTestingModule();
+    const repo = new FakeRecipeRepository([
+      fixture('soup', { title: 'Soup' }),
+      fixture('chili', { title: "Grandma's Chili", sourceUrl: 'https://example.com/chili/' }),
+    ]);
+    TestBed.configureTestingModule({ providers: [provideFakeRecipes(repo)] });
+    const fresh = TestBed.inject(RecipeStore);
+
+    const samePage = await fresh.findRepeat('Something Else', 'https://www.example.com/chili?ref=x');
+    expect(samePage?.recipe.slug).toBe('chili');
+    expect(samePage?.samePage).toBeTrue();
+    // The recipe it names is kept, so the warning's link opens without asking again.
+    expect(fresh.bySlug('chili')?.title).toBe("Grandma's Chili");
+
+    const sameTitle = await fresh.findRepeat('  SOUP ', '');
+    expect(sameTitle?.recipe.slug).toBe('soup');
+    expect(sameTitle?.samePage).toBeFalse();
+
+    expect(await fresh.findRepeat('Nothing Like It', '')).toBeNull();
+
+    repo.failNext(new Error('down'));
+    expect(await fresh.findRepeat('Soup', '')).toBeNull();
   });
 });

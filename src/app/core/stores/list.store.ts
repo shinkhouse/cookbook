@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { AISLE_LABELS, AISLE_ORDER, Aisle } from '../aisle';
 import { ListSource, mergeSources } from '../list-merge';
 import { Storage } from '../storage';
@@ -62,6 +62,15 @@ export class ListStore {
   private readonly _extras = signal<readonly ExtraItem[]>(
     validExtras(this.storage.read<unknown>(EXTRAS_KEY, [])),
   );
+
+  constructor() {
+    // The app no longer holds every recipe, so the ones on the list are asked
+    // for by slug, whenever the list changes.
+    effect(() => {
+      const slugs = this._cart();
+      untracked(() => void this.recipes.ensure(slugs));
+    });
+  }
 
   readonly extras = computed(() => this._extras());
   readonly cart = computed(() => this._cart());

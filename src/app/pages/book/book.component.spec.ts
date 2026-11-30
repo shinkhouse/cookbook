@@ -39,11 +39,14 @@ async function render(order?: string, cookbook: string | null = 'sam') {
       ),
     ],
   });
-  await TestBed.inject(RecipeStore).whenLoaded();
   await TestBed.inject(CookbookStore).whenLoaded();
   const fixture = TestBed.createComponent(BookComponent);
   if (order) fixture.componentRef.setInput('order', order);
   if (cookbook) fixture.componentRef.setInput('cookbook', cookbook);
+  fixture.detectChanges();
+  // The chooser's counts, or the chosen cookbook's recipes, arrive a tick later.
+  await TestBed.inject(RecipeStore).loadSummary();
+  await fixture.whenStable();
   fixture.detectChanges();
   return fixture.nativeElement as HTMLElement;
 }
@@ -122,5 +125,14 @@ describe('BookComponent', () => {
     const links = [...el.querySelectorAll<HTMLAnchorElement>('.book-orders a')];
     expect(links.map((a) => a.textContent?.trim())).toEqual(['A–Z', 'Meal', 'Cuisine']);
     expect(links.find((a) => a.getAttribute('aria-current') === 'page')?.textContent?.trim()).toBe('Meal');
+  });
+
+  it('says so when a cookbook is too big to send at once, rather than printing part of it', async () => {
+    spyOn(FakeRecipeRepository.prototype, 'inCookbook').and.rejectWith(
+      Object.assign(new Error('too big'), { status: 413 }),
+    );
+    const el = await render();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain("can't be printed as one book");
+    expect(el.querySelector('[data-book-ready]')).toBeNull();
   });
 });

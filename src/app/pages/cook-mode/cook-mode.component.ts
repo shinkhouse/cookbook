@@ -74,12 +74,12 @@ export class CookModeComponent {
 
   protected readonly recipe = computed(() => this.recipes.bySlug(this.slug()));
 
-  /** 'loading' until the collection arrives; "not found" is only true after that. */
-  protected readonly status = this.recipes.status;
+  /** 'loading' until the recipe arrives; "not found" is only true after that. */
+  protected readonly status = computed(() => this.recipes.statusOf(this.slug()));
 
   /** Try again after a failed first load. */
   protected retry(): void {
-    void this.recipes.load();
+    void this.recipes.open(this.slug(), { force: true });
   }
 
   /** The ingredients panel's open state, remembered between visits. */
@@ -258,6 +258,11 @@ export class CookModeComponent {
   private nextFinishOrder = 1;
 
   constructor() {
+    // The recipe and its components, by slug: the app does not hold the collection.
+    effect(() => {
+      const slug = this.slug();
+      untracked(() => void this.recipes.open(slug));
+    });
     void this.wakeLock.acquire();
 
     // A reused instance (the route param changing) must not carry one recipe's

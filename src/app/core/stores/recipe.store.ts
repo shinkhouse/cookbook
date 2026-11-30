@@ -1,10 +1,28 @@
-import { Injectable, WritableSignal, computed, inject, linkedSignal, signal } from '@angular/core';
+import {
+  Injectable,
+  WritableSignal,
+  computed,
+  effect,
+  inject,
+  linkedSignal,
+  signal,
+  untracked,
+} from '@angular/core';
 import { Recipe } from '../model/recipes.model';
-import { Facet, buildFacets, matchesSelection } from '../facets';
-import { Coverage, compareCoverage, coverageOf, parseHave } from '../pantry';
-import { gapKeys, gapsOf } from '../recipe-health';
+import {
+  LibraryFilters,
+  LibraryPage,
+  LibraryQuery,
+  LibrarySort,
+  LibrarySummary,
+  RecipeRepeat,
+} from '../model/library.model';
+import { Facet, buildFacets, groupSelection } from '../facets';
+import { Coverage } from '../pantry';
 import { RecipeRepository } from '../recipe-repository';
 import { DeviceStore } from './device.store';
+
+export type { LibrarySort };
 
 /**
  * Library cards per page: divides into the one, two and three columns the grid
@@ -18,30 +36,28 @@ export const PAGE_SIZE = 48;
  */
 export const NO_COOKBOOK = '';
 
-/** How the library orders its results; 'default' is the order the API gave. */
-export type LibrarySort = 'default' | 'stale';
+type LoadStatus = 'loading' | 'ready' | 'error';
 
 /**
- * "Not cooked lately": cooked but undated first (their last time is unknown, so
- * they are the likeliest to be forgotten), then oldest `lastCooked` first, then
- * never cooked. ISO timestamps compare chronologically as strings.
- */
-export function compareStale(a: Recipe, b: Recipe): number {
-  const rank = (r: Recipe) => (r.lastCooked ? 1 : r.cooked > 0 ? 0 : 2);
-  const byRank = rank(a) - rank(b);
-  if (byRank !== 0) return byRank;
-  if (a.lastCooked && b.lastCooked && a.lastCooked !== b.lastCooked) {
-    return a.lastCooked < b.lastCooked ? -1 : 1;
-  }
-  return a.title.localeCompare(b.title);
-}
-
-/**
- * The recipe collection plus the library's search and filter state.
+ * The library's question and its answer, and every recipe the app has seen.
  *
- * The collection lives behind RecipeRepository, i.e. in the API. Writes go there
- * first and the signal changes only once it has answered, so a rejected write
- * leaves what is on screen matching what is stored. The search text and the tag
+ * The collection is 75,000 recipes, so it is never loaded: the API answers the
+ * library one page at a time (`GET /library`), sums up the whole collection
+ * for the facets (`/library/summary`), and serves recipes by slug. What used to
+ * be derived here from the full list is asked of it instead; the rules are the
+ * same (core/testing/library-reference.ts keeps them, and the API was checked
+ * against it).
+ *
+ * The page is asked for while a library screen watches it (`watchLibrary`):
+ * each change to the search, filters, shelf, sort or page asks again, and a
+ * newer question's answer always wins over an older, slower one. Recipes from
+ * any answer go into a cache, which is what `bySlug` reads and what a recipe
+ * page fills with `open`.
+ *
+ * Writes go to the API first and the cache changes only once it has answered,
+ * so a rejected write leaves what is on screen matching what is stored. Every
+ * write makes the page and the summary stale; they are asked again at once if
+ * the library is on screen, else when it next is. The search text and the
  * selection are not stored anywhere (§2.2), so a reload lands on the full
  * library rather than on whatever was last filtered.
  */
@@ -50,22 +66,6 @@ export class RecipeStore {
   private readonly repo = inject(RecipeRepository);
   private readonly device = inject(DeviceStore);
 
-  /**
-   * Empty until the API answers; `status` says whether that has happened. Holds
-   * archived recipes too (a writable build loads them), so slugs stay unique.
-   */
-  private readonly _recipes = signal<readonly Recipe[]>([]);
-  /**
-   * What the library sees, and what can be opened by slug: everything loaded
-   * except the archived. Embedded components are included, so they are searchable.
-   */
-  private readonly visible = computed(() => this._recipes().filter((r) => !r.archived));
-  private readonly _status = signal<'loading' | 'ready' | 'error'>('loading');
-  private inflight: Promise<void> | null = null;
-
-  readonly recipes = this.visible;
-  readonly status = this._status.asReadonly();
-
   /** Whether this build may write; screens omit add/edit/delete when not. */
   readonly writable = this.repo.writable;
 
@@ -73,110 +73,46 @@ export class RecipeStore {
   readonly canSave = computed(() => this.writable || this.device.unlocked());
 
   constructor() {
-    void this.load();
+    effect(() => {
+      if (this.watchers() === 0) return;
+      this.libraryQuery();
+      untracked(() => void this.refreshLibrary());
+    });
   }
 
-  /**
-   * Fetches the collection and sets `status`. Never rejects — a failure is
-   * `status === 'error'`, and calling this again is how the UI retries. While a
-   * load is in flight, calling it again returns that same promise.
-   */
-  load(): Promise<void> {
-    // One load at a time: a second caller shares the first's promise, so an
-    // older, slower response can never land after a newer one and overwrite it.
-    if (this.inflight) return this.inflight;
-    this._status.set('loading');
-    const run = this.repo.list().then(
-      (loaded) => {
-        this._recipes.set(loaded);
-        this._status.set('ready');
-      },
-      () => this._status.set('error'),
-    );
-    this.inflight = run;
-    void run.then(() => (this.inflight = null));
-    return run;
+  // --- Recipes seen -------------------------------------------------------
+
+  /** Every recipe any answer has carried, archived ones included, by slug. */
+  private readonly cache = signal<ReadonlyMap<string, Recipe>>(new Map());
+  private readonly opened = signal<ReadonlyMap<string, LoadStatus>>(new Map());
+  private readonly openings = new Map<string, Promise<Recipe | null>>();
+
+  private remember(recipes: readonly Recipe[]): void {
+    if (recipes.length === 0) return;
+    this.cache.update((cache) => {
+      const next = new Map(cache);
+      for (const recipe of recipes) next.set(recipe.slug, recipe);
+      return next;
+    });
   }
 
-  /** Resolves once `status` has left 'loading'. */
-  async whenLoaded(): Promise<void> {
-    while (this._status() === 'loading' && this.inflight) await this.inflight;
+  private forget(slug: string): void {
+    this.cache.update((cache) => {
+      const next = new Map(cache);
+      next.delete(slug);
+      return next;
+    });
   }
 
-  readonly query = signal('');
-  /**
-   * Multi-select across grouped facets. Selections widen within a facet and
-   * narrow across facets — see core/facets.ts for why.
-   */
-  readonly selectedTags = signal<ReadonlySet<string>>(new Set());
-  readonly favsOnly = signal(false);
-  /**
-   * Selected gap keys from the Needs-work facet. Held apart from selectedTags
-   * because a gap is derived from the recipe rather than stored on it, so it
-   * cannot be matched by the tag rules.
-   */
-  readonly selectedGaps = signal<ReadonlySet<string>>(new Set());
-  /** Selected cookbook ids. Compared as-is: ids are not lowercased like tags. */
-  readonly selectedCookbooks = signal<ReadonlySet<string>>(new Set());
-
-  /**
-   * The ids of the cookbooks that exist, kept current by CookbookStore; null
-   * until it has loaded. Deleting a cookbook edits no recipe, so its id stays
-   * on them; this is how "filed in no cookbook" still finds them.
-   */
-  readonly cookbookIds = signal<ReadonlySet<string> | null>(null);
-
-  /** True for a recipe filed in no cookbook that still exists. */
-  isUnfiled(recipe: Recipe): boolean {
-    const known = this.cookbookIds();
-    return !recipe.cookbooks.some((id) => !known || known.has(id));
-  }
-
-  /**
-   * Tag list derived from the data rather than hardcoded (§4.1), deduped and
-   * alphabetised. Stored lowercase; display title-cases via `tagLabel`.
-   */
-  readonly tags = computed(() => {
-    const seen = new Set<string>();
-    for (const r of this.visible()) for (const t of r.tags) seen.add(t.toLowerCase());
-    return [...seen].sort();
-  });
-
-  /** The filter controls, grouped and pruned to what the data actually has. */
-  readonly facets = computed<Facet[]>(() => buildFacets(this.tags()));
-
-  readonly selectedCount = computed(
-    () => this.selectedTags().size + this.selectedGaps().size + this.selectedCookbooks().size,
-  );
-
-  /** How many recipes carry each gap, for the counts beside the options. */
-  readonly gapCounts = computed(() => {
-    const counts: Record<string, number> = { method: 0, steps: 0, photo: 0 };
-    for (const r of this.visible()) {
-      for (const key of gapKeys(r)) counts[key] = (counts[key] ?? 0) + 1;
-    }
-    return counts;
-  });
-
-  readonly needsWorkCount = computed(
-    () => this.visible().filter((r) => gapsOf(r).any).length,
-  );
-
-  /** The recipe the library header's stat block names. */
-  readonly mostCooked = computed(() =>
-    this.visible().reduce<Recipe | null>(
-      (best, r) => (best === null || r.cooked > best.cooked ? r : best),
-      null,
-    ),
-  );
-
-  /** Resolves components too, so a parent page can open its sub-recipes. */
+  /** A recipe the app has, unless archived. Components too, so a parent can show its parts. */
   bySlug(slug: string): Recipe | undefined {
-    return this.visible().find((r) => r.slug === slug);
+    const recipe = this.cache().get(slug);
+    return recipe && !recipe.archived ? recipe : undefined;
   }
 
   /**
-   * A recipe's embedded sub-recipes, in order. A component that is missing or
+   * A recipe's embedded sub-recipes, in order, as far as they are loaded
+   * (`open` loads them with the parent). A component that is missing or
    * archived is skipped rather than failing the parent. The label falls back to
    * the component's own title.
    */
@@ -190,48 +126,409 @@ export class RecipeStore {
   }
 
   /**
-   * Adds a recipe from the create flow.
-   *
-   * Returns the slug actually used, which may be suffixed to stay unique. The
-   * suffix is chosen against what is loaded, so it avoids a clash we can see; a
-   * clash only the server can see (409) rejects as it is, with no retry under
-   * another suffix — silently filing the recipe somewhere the user did not ask
-   * for is worse than telling them. Throws if the API refuses, leaving the list
-   * as it was.
+   * Where a recipe opened by slug stands: 'ready' once it is here, or once the
+   * API has said there is no such recipe (then `bySlug` is undefined). An
+   * `open` under way or failed says so even when a library page already
+   * brought the recipe: it is reading what that page left out (its components)
+   * or retrying, and the screen must wait or say it could not.
+   */
+  statusOf(slug: string): LoadStatus {
+    const opened = this.opened().get(slug);
+    if (opened === 'loading' || opened === 'error') return opened;
+    if (this.bySlug(slug)) return 'ready';
+    return opened ?? 'loading';
+  }
+
+  /**
+   * Loads one recipe and its components, for the pages that show one. Resolves
+   * to the recipe, or null when there is none or the API could not be reached
+   * (`statusOf` tells them apart). Never rejects. A recipe already here is not
+   * asked for again unless `force`, which is how a page retries.
+   */
+  open(slug: string, { force = false } = {}): Promise<Recipe | null> {
+    const have = this.bySlug(slug);
+    const partsHere = (have?.components ?? []).every((c) => this.cache().has(c.slug));
+    if (have && partsHere && !force) return Promise.resolve(have);
+    const running = this.openings.get(slug);
+    if (running) return running;
+
+    this.setOpened(slug, 'loading');
+    const run = (async () => {
+      try {
+        const recipe = await this.repo.get(slug);
+        if (recipe) {
+          const parts = (recipe.components ?? []).map((c) => c.slug);
+          this.remember([recipe, ...(parts.length > 0 ? await this.repo.getMany(parts) : [])]);
+        } else {
+          this.forget(slug);
+        }
+        this.setOpened(slug, 'ready');
+        return this.bySlug(slug) ?? null;
+      } catch {
+        this.setOpened(slug, 'error');
+        return null;
+      } finally {
+        this.openings.delete(slug);
+      }
+    })();
+    this.openings.set(slug, run);
+    return run;
+  }
+
+  private setOpened(slug: string, status: LoadStatus): void {
+    this.opened.update((map) => new Map(map).set(slug, status));
+  }
+
+  /**
+   * Loads the recipes among these slugs that are not here yet, for the screens
+   * that hold a list of slugs (the shopping list, old favorites). Resolves to
+   * false when the API could not be reached. Never rejects.
+   */
+  async ensure(slugs: readonly string[]): Promise<boolean> {
+    const missing = [...new Set(slugs)].filter((slug) => !this.cache().has(slug));
+    if (missing.length === 0) return true;
+    try {
+      const found = await this.repo.getMany(missing);
+      const parts = found
+        .flatMap((r) => (r.components ?? []).map((c) => c.slug))
+        .filter((slug) => !this.cache().has(slug) && !found.some((r) => r.slug === slug));
+      this.remember([...found, ...(parts.length > 0 ? await this.repo.getMany(parts) : [])]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Starred on the server, so the same on every device. */
+  isFav(slug: string): boolean {
+    return this.bySlug(slug)?.favorite === true;
+  }
+
+  // --- The question -------------------------------------------------------
+
+  readonly query = signal('');
+  /**
+   * Multi-select across grouped facets. Selections widen within a facet and
+   * narrow across facets — see core/facets.ts for why.
+   */
+  readonly selectedTags = signal<ReadonlySet<string>>(new Set());
+  readonly favsOnly = signal(false);
+  /** Selected gap keys from the Needs-work facet: derived from the recipe, so held apart from tags. */
+  readonly selectedGaps = signal<ReadonlySet<string>>(new Set());
+  /** Selected cookbook ids. Compared as-is: ids are not lowercased like tags. */
+  readonly selectedCookbooks = signal<ReadonlySet<string>>(new Set());
+
+  /**
+   * What the search box means: a text search, or a list of what is in the
+   * kitchen ("what can I make", roadmap item 12).
+   */
+  readonly mode = signal<'search' | 'have'>('search');
+
+  /** A view preference rather than a filter, so `reset()` leaves it alone. */
+  readonly sort = signal<LibrarySort>('default');
+
+  readonly selectedCount = computed(
+    () => this.selectedTags().size + this.selectedGaps().size + this.selectedCookbooks().size,
+  );
+
+  /**
+   * The library page, from 1. It goes back to 1 whenever the question changes
+   * (search, filters, cookbook, sort or mode) but not when the recipes do, so
+   * starring a recipe or coming back from one leaves you where you were.
+   */
+  readonly page = linkedSignal({
+    source: () => [
+      this.query(),
+      this.selectedTags(),
+      this.selectedGaps(),
+      this.selectedCookbooks(),
+      this.favsOnly(),
+      this.mode(),
+      this.sort(),
+    ],
+    computation: () => 1,
+  });
+
+  /**
+   * The filters as the API takes them. In have mode the text is a list of
+   * ingredients and results rank by how much of each recipe it covers;
+   * otherwise it is searched for in titles, tags and ingredient names (§6.1).
+   * Debouncing the text is the caller's business.
+   */
+  readonly filters = computed<LibraryFilters>(() => {
+    const have = this.mode() === 'have';
+    return {
+      q: have ? '' : this.query(),
+      have: have ? this.query() : '',
+      // OR within a facet, AND across facets: the API is sent the groups.
+      tagGroups: [...groupSelection(this.selectedTags()).values()].map((group) => [...group]),
+      cookbooks: [...this.selectedCookbooks()],
+      gaps: [...this.selectedGaps()],
+      favorites: this.favsOnly(),
+    };
+  });
+
+  private readonly libraryQuery = computed<LibraryQuery>(() => ({
+    ...this.filters(),
+    // Have mode ranks by coverage, so a sort there would do nothing.
+    sort: this.mode() === 'search' ? this.sort() : 'default',
+    page: this.page(),
+    pageSize: PAGE_SIZE,
+  }));
+
+  // --- The answer ---------------------------------------------------------
+
+  private readonly answer = signal<LibraryPage | null>(null);
+  private readonly _status = signal<LoadStatus>('loading');
+  private readonly _refreshing = signal(false);
+  private readonly watchers = signal(0);
+  /** The question last sent, as JSON; null when the next must be sent whatever it is. */
+  private asked: string | null = null;
+  private latest: Promise<void> = Promise.resolve();
+
+  /** The library page's state: 'loading' until its first answer. */
+  readonly status = this._status.asReadonly();
+
+  /** True while a newer question is out and the last answer is still on screen. */
+  readonly refreshing = this._refreshing.asReadonly();
+
+  /** The recipes on the current page, each as the cache has it now (so a star shows at once). */
+  readonly pageResults = computed(() => {
+    const cache = this.cache();
+    return (this.answer()?.items ?? [])
+      .map((r) => cache.get(r.slug) ?? r)
+      .filter((r) => !r.archived);
+  });
+
+  /** How many recipes the question matches in all. */
+  readonly total = computed(() => this.answer()?.total ?? 0);
+
+  readonly pageCount = computed(() => Math.max(1, Math.ceil(this.total() / PAGE_SIZE)));
+
+  /** The page actually shown, which the API keeps within the pages there are. */
+  readonly currentPage = computed(() => this.answer()?.page ?? 1);
+
+  /** Each shown recipe's coverage, by slug. Empty outside have mode. */
+  readonly coverage = computed<ReadonlyMap<string, Coverage>>(
+    () => new Map(Object.entries(this.answer()?.coverage ?? {})),
+  );
+
+  /**
+   * Asks for the page while a library screen is up; call the returned
+   * function when it goes. The summary is asked for too if it is missing or stale.
+   */
+  watchLibrary(): () => void {
+    this.watchers.update((n) => n + 1);
+    if (!untracked(this.summary) || this.summaryStale) void this.loadSummary();
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.watchers.update((n) => n - 1);
+    };
+  }
+
+  /** Asks the API for the current question's page unless that question is already out or answered. */
+  private refreshLibrary(force = false): Promise<void> {
+    const query = untracked(this.libraryQuery);
+    const key = JSON.stringify(query);
+    if (!force && key === this.asked) return this.latest;
+    this.asked = key;
+    if (untracked(this.answer)) this._refreshing.set(true);
+    else this._status.set('loading');
+
+    const run = this.repo.query(query).then(
+      (answer) => {
+        if (this.asked !== key) return;
+        this.remember(answer.items);
+        this.answer.set(answer);
+        this._status.set('ready');
+        this._refreshing.set(false);
+      },
+      () => {
+        if (this.asked !== key) return;
+        // Asked again on the next try rather than taken as answered.
+        this.asked = null;
+        this._status.set('error');
+        this._refreshing.set(false);
+      },
+    );
+    this.latest = run;
+    return run;
+  }
+
+  /**
+   * Asks for the current page again, and the summary if it failed. Never
+   * rejects — a failure is `status === 'error'`, and calling this again is how
+   * the UI retries.
+   */
+  load(): Promise<void> {
+    if (this._summaryStatus() === 'error') void this.loadSummary(true);
+    return this.refreshLibrary(true);
+  }
+
+  /** Resolves once the current question has its answer (or has failed). */
+  async whenLoaded(): Promise<void> {
+    void this.refreshLibrary();
+    for (let waiting = this.latest; ; waiting = this.latest) {
+      await waiting;
+      if (waiting === this.latest) return;
+    }
+  }
+
+  // --- The whole collection, summed up ------------------------------------
+
+  private readonly summary = signal<LibrarySummary | null>(null);
+  private readonly _summaryStatus = signal<LoadStatus>('loading');
+  private summaryStale = false;
+  private summaryInflight: Promise<LibrarySummary | null> | null = null;
+
+  /** 'loading' until the first summary; a failed refresh keeps the last one. */
+  readonly summaryStatus = this._summaryStatus.asReadonly();
+
+  /**
+   * The tags and counts over the whole collection. Resolves to null when the
+   * API could not be reached. Never rejects. Asks again only if stale or `force`.
+   */
+  loadSummary(force = false): Promise<LibrarySummary | null> {
+    // One in flight already: share it, unless it was asked before a write
+    // made it stale, in which case ask again once it is in.
+    if (this.summaryInflight) {
+      if (!force && !this.summaryStale) return this.summaryInflight;
+      return this.summaryInflight.then(() => this.loadSummary(force));
+    }
+    const have = untracked(this.summary);
+    if (have && !this.summaryStale && !force) return Promise.resolve(have);
+    if (!have) this._summaryStatus.set('loading');
+    this.summaryStale = false;
+    const run = this.repo.summary().then(
+      (summary) => {
+        this.summary.set(summary);
+        this._summaryStatus.set('ready');
+        return summary;
+      },
+      () => {
+        if (!untracked(this.summary)) this._summaryStatus.set('error');
+        return null;
+      },
+    );
+    this.summaryInflight = run;
+    void run.then(() => (this.summaryInflight = null));
+    return run;
+  }
+
+  /** Every tag in use, lowercase and sorted (§4.1); display title-cases via `tagLabel`. */
+  readonly tags = computed(() => this.summary()?.tags ?? []);
+
+  /** The filter controls, grouped and pruned to what the data actually has. */
+  readonly facets = computed<Facet[]>(() => buildFacets(this.tags()));
+
+  /** How many recipes carry each gap, for the counts beside the options. */
+  readonly gapCounts = computed<Record<string, number>>(() => ({
+    method: 0,
+    steps: 0,
+    photo: 0,
+    ...this.summary()?.gaps,
+  }));
+
+  /** Recipes filed in no cookbook that still exists. */
+  readonly unfiledCount = computed(() => this.summary()?.unfiled ?? 0);
+
+  readonly favCount = computed(() => this.summary()?.favorites ?? 0);
+
+  /** How many recipes are filed in a cookbook, once the summary is in. */
+  countIn(cookbookId: string): number {
+    return this.summary()?.cookbooks[cookbookId] ?? 0;
+  }
+
+  /** Every recipe filed in one cookbook, for the book. Rejects if the API refuses (one too big to send). */
+  async inCookbook(cookbookId: string): Promise<Recipe[]> {
+    const recipes = await this.repo.inCookbook(cookbookId);
+    this.remember(recipes);
+    return recipes;
+  }
+
+  /**
+   * A random recipe from what the library is showing now, components left out
+   * (they are parts of other recipes, not something to cook on their own).
+   * Null when there is none or the API could not be reached.
+   */
+  async surprise(): Promise<Recipe | null> {
+    try {
+      const pick = await this.repo.surprise(untracked(this.filters));
+      if (pick) this.remember([pick]);
+      return pick;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A recipe a new one repeats: one from the same page, or else one with the
+   * same title. Null when neither, or when the API could not be asked.
+   */
+  async findRepeat(title: string, sourceUrl: string): Promise<RecipeRepeat | null> {
+    try {
+      const found = await this.repo.lookup(title, sourceUrl);
+      if (found) this.remember([found.recipe]);
+      return found;
+    } catch {
+      return null;
+    }
+  }
+
+  // --- Writes -------------------------------------------------------------
+
+  /** The page and summary no longer match what is stored: ask again now if on screen, else next time. */
+  private stale(): void {
+    this.asked = null;
+    this.summaryStale = true;
+    if (untracked(this.watchers) > 0) {
+      void this.refreshLibrary();
+      void this.loadSummary();
+    }
+  }
+
+  /**
+   * Adds a recipe from the create flow. Returns the slug actually used: the API
+   * files a taken slug under the first free slug-2, slug-3, …, against every
+   * recipe it has, archived ones included. Throws if the API refuses.
    */
   async add(recipe: Recipe): Promise<string> {
-    const slug = this.uniqueSlug(recipe.slug);
-    const stored = await this.repo.create({ ...recipe, slug });
-    this._recipes.update((list) => [stored, ...list]);
+    const stored = await this.repo.create(recipe);
+    this.remember([stored]);
+    this.stale();
     return stored.slug;
   }
 
   /**
    * Removes a recipe. Returns false if the server did not know the slug; the
    * stale local entry is dropped either way, since the server has just said it
-   * is gone. Throws if the API refuses, leaving the list as it was.
+   * is gone. Throws if the API refuses, leaving everything as it was.
    */
   async remove(slug: string): Promise<boolean> {
     const removed = await this.repo.remove(slug);
-    this._recipes.update((list) => list.filter((r) => r.slug !== slug));
+    this.forget(slug);
+    this.stale();
     return removed;
   }
 
   /**
-   * Replaces an existing recipe, matched on slug. Archived records are found
+   * Replaces a recipe the app has, matched on slug. Archived records are found
    * too, so `archive` can reach them and a record sent with `archived: false`
-   * would restore one. Returns false if the slug was unknown, here or on the
+   * would restore one. Returns false if the slug is not here or unknown on the
    * server. Throws if the API refuses.
    *
    * `base` is the copy the change was built from — the editor's copy as it
    * loaded; by default, the one cached here. See `withDeviceWrites`.
    */
   async update(recipe: Recipe, base?: Recipe): Promise<boolean> {
-    const cached = this._recipes().find((r) => r.slug === recipe.slug);
+    const cached = this.cache().get(recipe.slug);
     if (!cached) return false;
     const stored = await this.repo.update(await this.withDeviceWrites(recipe, base ?? cached));
     if (!stored) return false;
-    this._recipes.update((list) => list.map((r) => (r.slug === stored.slug ? stored : r)));
+    this.remember([stored]);
+    this.stale();
     return true;
   }
 
@@ -290,13 +587,6 @@ export class RecipeStore {
     return this.deviceWrite(slug, () => this.repo.addNote(slug, text));
   }
 
-  /** Starred on the server, so the same on every device. */
-  isFav(slug: string): boolean {
-    return this.bySlug(slug)?.favorite === true;
-  }
-
-  readonly favCount = computed(() => this.visible().filter((r) => r.favorite === true).length);
-
   /** Flips the star, by the same rules as `addNote`. False when the slug is unknown. */
   toggleFav(slug: string): Promise<boolean> {
     return this.setFavorite(slug, !this.isFav(slug));
@@ -317,12 +607,12 @@ export class RecipeStore {
 
   /**
    * The one path for the narrow writes a device makes: false (with no request)
-   * when the slug is unknown here, the server's copy replaces ours on success,
-   * a 403 locks the device and a 429 records the wait, both rethrown. False
-   * too when the server no longer has the recipe.
+   * when the slug is not here, the server's copy replaces ours on success, a
+   * 403 locks the device and a 429 records the wait, both rethrown. False too
+   * when the server no longer has the recipe.
    */
   private async deviceWrite(slug: string, write: () => Promise<Recipe | null>): Promise<boolean> {
-    if (!this._recipes().some((r) => r.slug === slug)) return false;
+    if (!this.cache().has(slug)) return false;
     let stored: Recipe | null;
     try {
       stored = await write();
@@ -333,7 +623,8 @@ export class RecipeStore {
       throw err;
     }
     if (!stored) return false;
-    this._recipes.update((list) => list.map((r) => (r.slug === stored.slug ? stored : r)));
+    this.remember([stored]);
+    this.stale();
     return true;
   }
 
@@ -343,22 +634,12 @@ export class RecipeStore {
    * are kept; they just stop resolving while it is archived.
    *
    * Returns false when the slug is unknown, here or on the server. Throws if the
-   * API refuses, leaving the list as it was.
+   * API refuses, leaving everything as it was.
    */
   async archive(slug: string): Promise<boolean> {
-    const recipe = this._recipes().find((r) => r.slug === slug);
+    const recipe = this.cache().get(slug);
     if (!recipe) return false;
     return this.update({ ...recipe, archived: true });
-  }
-
-  /**
-   * The recipes filed in a cookbook.
-   *
-   * A scan rather than an index: membership lives on the recipe (design §2), and
-   * at 72 records an index would cost more to keep correct than it saves.
-   */
-  inCookbook(cookbookId: string): Recipe[] {
-    return this.visible().filter((r) => r.cookbooks.includes(cookbookId));
   }
 
   /**
@@ -391,140 +672,12 @@ export class RecipeStore {
     });
   }
 
-  private uniqueSlug(desired: string): string {
-    const base = desired || 'untitled';
-    // Against everything loaded, archived included: their slugs are still taken.
-    const taken = (slug: string) => this._recipes().some((r) => r.slug === slug);
-    if (!taken(base)) return base;
-    for (let n = 2; ; n++) {
-      const candidate = `${base}-${n}`;
-      if (!taken(candidate)) return candidate;
-    }
+  /** A cookbook was made, renamed or deleted: the unfiled count and the per-cookbook counts may change. */
+  cookbooksChanged(): void {
+    this.stale();
   }
 
-  /**
-   * What the search box means: a text search, or a list of what is in the
-   * kitchen ("what can I make", roadmap item 12).
-   */
-  readonly mode = signal<'search' | 'have'>('search');
-
-  /** A view preference rather than a filter, so `reset()` leaves it alone. */
-  readonly sort = signal<LibrarySort>('default');
-
-  /** The facet, gap, cookbook and favorites filters, shared by both modes. */
-  private readonly filtered = computed(() => {
-    const selected = this.selectedTags();
-    const favsOnly = this.favsOnly();
-    const gaps = this.selectedGaps();
-    const cookbooks = this.selectedCookbooks();
-
-    return this.visible().filter((r) => {
-      if (!matchesSelection(r.tags, selected)) return false;
-      if (favsOnly && r.favorite !== true) return false;
-      // OR within the gap facet, matching how the tag facets behave.
-      if (gaps.size > 0 && !gapKeys(r).some((k) => gaps.has(k))) return false;
-      // OR within the cookbook facet; a recipe filed nowhere matches NO_COOKBOOK.
-      const filed = this.isUnfiled(r) ? cookbooks.has(NO_COOKBOOK) : r.cookbooks.some((id) => cookbooks.has(id));
-      if (cookbooks.size > 0 && !filed) return false;
-      return true;
-    });
-  });
-
-  /**
-   * In have mode with something listed, the covered recipes, best first, with
-   * their coverage; otherwise null. Components are left out — they are parts,
-   * not meals — but a parent counts its components' ingredients.
-   */
-  private readonly ranked = computed(() => {
-    if (this.mode() !== 'have') return null;
-    const have = parseHave(this.query());
-    if (have.length === 0) return null;
-
-    const ranked: { recipe: Recipe; title: string; coverage: Coverage }[] = [];
-    for (const recipe of this.filtered()) {
-      if (recipe.component) continue;
-      const ingredients = [
-        ...recipe.ingredients,
-        ...this.componentsOf(recipe.slug).flatMap((c) => c.recipe.ingredients),
-      ];
-      const coverage = coverageOf(ingredients, have);
-      if (coverage && coverage.covered > 0) ranked.push({ recipe, title: recipe.title, coverage });
-    }
-    return ranked.sort(compareCoverage);
-  });
-
-  /** Each shown recipe's coverage, by slug. Empty outside have mode. */
-  readonly coverage = computed<ReadonlyMap<string, Coverage>>(
-    () => new Map((this.ranked() ?? []).map((r) => [r.recipe.slug, r.coverage])),
-  );
-
-  /**
-   * Search matches title, tags and ingredient names. The ingredient match is
-   * the point of the feature (§6.1) — "what can I make with feta". In have
-   * mode the text is a list of ingredients instead, and results rank by how
-   * much of each recipe it covers.
-   *
-   * Debouncing is the caller's business; this is a pure derivation.
-   */
-  readonly results = computed(() => {
-    const ranked = this.ranked();
-    if (ranked) return ranked.map((r) => r.recipe);
-
-    const needle = this.query().trim().toLowerCase();
-    const filtered = this.filtered();
-    const matched = !needle
-      ? filtered
-      : filtered.filter(
-          (r) =>
-            r.title.toLowerCase().includes(needle) ||
-            r.tags.some((t) => t.toLowerCase().includes(needle)) ||
-            r.ingredients.some((i) => i.name.toLowerCase().includes(needle)),
-        );
-    // Have mode with nothing listed lands here too; the sort control is hidden
-    // there, so it must not order anything.
-    return this.mode() === 'search' && this.sort() === 'stale'
-      ? [...matched].sort(compareStale)
-      : matched;
-  });
-
-  /**
-   * The library page, from 1. It goes back to 1 whenever the question changes
-   * (search, filters, cookbook, sort or mode) but not when the recipes do, so
-   * starring a recipe or coming back from one leaves you where you were.
-   */
-  readonly page = linkedSignal({
-    source: () => [
-      this.query(),
-      this.selectedTags(),
-      this.selectedGaps(),
-      this.selectedCookbooks(),
-      this.favsOnly(),
-      this.mode(),
-      this.sort(),
-    ],
-    computation: () => 1,
-  });
-
-  readonly pageCount = computed(() => Math.max(1, Math.ceil(this.results().length / PAGE_SIZE)));
-
-  /** The page actually shown: `page`, kept within the pages there are. */
-  readonly currentPage = computed(() => Math.min(Math.max(1, this.page()), this.pageCount()));
-
-  /** The results on the current page; the library renders these, not all of them. */
-  readonly pageResults = computed(() => {
-    const start = (this.currentPage() - 1) * PAGE_SIZE;
-    return this.results().slice(start, start + PAGE_SIZE);
-  });
-
-  /**
-   * A random recipe from what the library is showing now. Components are left
-   * out: they are parts of other recipes, not something to cook on their own.
-   */
-  surprise(rand: () => number = Math.random): Recipe | null {
-    const pool = this.results().filter((r) => !r.component);
-    if (pool.length === 0) return null;
-    return pool[Math.floor(rand() * pool.length)];
-  }
+  // --- Selection ----------------------------------------------------------
 
   setQuery(query: string): void {
     this.query.set(query);

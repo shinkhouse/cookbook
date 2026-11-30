@@ -1,8 +1,15 @@
-import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Injectable, Provider, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { DEFAULT_COOKBOOK_ID } from './model/cookbooks.model';
+import {
+  LibraryFilters,
+  LibraryPage,
+  LibraryQuery,
+  LibrarySummary,
+  RecipeRepeat,
+} from './model/library.model';
 import { Recipe } from './model/recipes.model';
 import { DeviceStore } from './stores/device.store';
 
@@ -13,15 +20,33 @@ import { DeviceStore } from './stores/device.store';
  * every screen above it stay ignorant of transport, and tests can swap in an
  * in-memory fake.
  *
- * Per-record rather than whole-collection, because the API is. The failure
+ * Per-record or per-page, never the whole collection, because the API is. The failure
  * contract is the same for every method: a 404 on `update` or `remove` is an
  * ordinary answer ("that recipe is not there") and comes back as null/false;
  * every other failure rejects, so a caller can never mistake an outage or a
  * refused write for success.
  */
 export abstract class RecipeRepository {
-  /** The whole collection. Rejects if the API cannot be reached. */
-  abstract list(): Promise<Recipe[]>;
+  /**
+   * One page of the library for a question: the collection is far too big to
+   * load (75,000 recipes), so the API filters, ranks and pages it.
+   */
+  abstract query(query: LibraryQuery): Promise<LibraryPage>;
+
+  /** Tags and counts over the whole collection, for the facets and badges. */
+  abstract summary(): Promise<LibrarySummary>;
+
+  /** A random recipe from what the filters show, components left out; null when there is none. */
+  abstract surprise(filters: LibraryFilters): Promise<Recipe | null>;
+
+  /** A recipe a new one would repeat (same page, else same title), or null. */
+  abstract lookup(title: string, sourceUrl: string): Promise<RecipeRepeat | null>;
+
+  /** The recipes with these slugs that exist, in the order given. */
+  abstract getMany(slugs: readonly string[]): Promise<Recipe[]>;
+
+  /** Every recipe filed in one cookbook, in library order. Rejects for one too big to send. */
+  abstract inCookbook(cookbookId: string): Promise<Recipe[]>;
 
   /**
    * One recipe as the server has it now, archived included when writable. Null
@@ -30,7 +55,10 @@ export abstract class RecipeRepository {
    */
   abstract get(slug: string): Promise<Recipe | null>;
 
-  /** Adds a recipe and resolves to what the API stored. */
+  /**
+   * Adds a recipe and resolves to what the API stored. A taken slug is stored
+   * under the first free slug-2, slug-3, …; the answer carries the one used.
+   */
   abstract create(recipe: Recipe): Promise<Recipe>;
 
   /** Replaces a recipe, matched on slug. Null when the slug is unknown (404). */
@@ -76,14 +104,55 @@ export class HttpRecipeRepository extends RecipeRepository {
 
   override readonly writable = !environment.production;
 
-  /**
-   * A writable build asks for archived recipes too. Slugs are unique across
-   * them, so without them `uniqueSlug` could pick a taken slug and the API would
-   * answer 409. The store hides them from every screen.
-   */
-  override async list(): Promise<Recipe[]> {
-    const url = this.writable ? `${this.url}?includeArchived=true` : this.url;
-    const all = await firstValueFrom(this.http.get<unknown[]>(url));
+  private readonly libraryUrl = `${environment.apiBase}/library`;
+
+  override async query(query: LibraryQuery): Promise<LibraryPage> {
+    const params = libraryParams(query)
+      .set('sort', query.sort)
+      .set('page', query.page)
+      .set('pageSize', query.pageSize);
+    const page = await firstValueFrom(this.http.get<LibraryPage>(this.libraryUrl, { params }));
+    return { ...page, items: page.items.filter(isRecipe).map(withCookbooks) };
+  }
+
+  override summary(): Promise<LibrarySummary> {
+    return firstValueFrom(this.http.get<LibrarySummary>(`${this.libraryUrl}/summary`));
+  }
+
+  override async surprise(filters: LibraryFilters): Promise<Recipe | null> {
+    try {
+      const found = await firstValueFrom(
+        this.http.get<unknown>(`${this.libraryUrl}/surprise`, { params: libraryParams(filters) }),
+      );
+      return isRecipe(found) ? withCookbooks(found) : null;
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  override async lookup(title: string, sourceUrl: string): Promise<RecipeRepeat | null> {
+    const params = new HttpParams().set('title', title).set('sourceUrl', sourceUrl);
+    const found = await firstValueFrom(
+      this.http.get<RecipeRepeat | null>(`${this.libraryUrl}/lookup`, { params }),
+    );
+    return found && isRecipe(found.recipe) ? { recipe: withCookbooks(found.recipe), samePage: found.samePage } : null;
+  }
+
+  /** In batches of 200, the most the API takes at once. */
+  override async getMany(slugs: readonly string[]): Promise<Recipe[]> {
+    const found: Recipe[] = [];
+    for (let i = 0; i < slugs.length; i += MAX_SLUGS) {
+      const params = new HttpParams().appendAll({ slug: slugs.slice(i, i + MAX_SLUGS) });
+      const batch = await firstValueFrom(this.http.get<unknown[]>(this.url, { params }));
+      found.push(...batch.filter(isRecipe).map(withCookbooks));
+    }
+    return found;
+  }
+
+  override async inCookbook(cookbookId: string): Promise<Recipe[]> {
+    const params = new HttpParams().set('cookbook', cookbookId);
+    const all = await firstValueFrom(this.http.get<unknown[]>(this.url, { params }));
     return all.filter(isRecipe).map(withCookbooks);
   }
 
@@ -101,7 +170,8 @@ export class HttpRecipeRepository extends RecipeRepository {
   }
 
   override create(recipe: Recipe): Promise<Recipe> {
-    return firstValueFrom(this.http.post<Recipe>(this.url, recipe));
+    const params = new HttpParams().set('suffix', 'true');
+    return firstValueFrom(this.http.post<Recipe>(this.url, recipe, { params }));
   }
 
   override async update(recipe: Recipe): Promise<Recipe | null> {
@@ -169,6 +239,21 @@ export class HttpRecipeRepository extends RecipeRepository {
       throw error;
     }
   }
+}
+
+/** The slugs one `GET /recipes?slug=` may name. */
+const MAX_SLUGS = 200;
+
+/** The filters as `GET /library` reads them; empty ones are left off. */
+export function libraryParams(filters: LibraryFilters): HttpParams {
+  let params = new HttpParams();
+  if (filters.q.trim()) params = params.set('q', filters.q.trim());
+  if (filters.have.trim()) params = params.set('have', filters.have);
+  for (const group of filters.tagGroups) if (group.length > 0) params = params.append('tag', group.join('|'));
+  for (const id of filters.cookbooks) params = params.append('cookbook', id);
+  for (const gap of filters.gaps) params = params.append('gap', gap);
+  if (filters.favorites) params = params.set('favorites', 'true');
+  return params;
 }
 
 function isNotFound(error: unknown): boolean {

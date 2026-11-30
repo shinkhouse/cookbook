@@ -5,8 +5,8 @@ import { RecipeStore } from './core/stores/recipe.store';
 /**
  * Names the tab after the recipe. Without this the routes that carry no title
  * kept whatever the previous page set, so opening a recipe from the create flow
- * left the tab reading "Add recipe". It waits for the collection so a
- * reload on a recipe URL gets the recipe's name rather than the fallback.
+ * left the tab reading "Add recipe". It loads the recipe (the page shares
+ * that load) so a reload on a recipe URL gets its name rather than the fallback.
  */
 const recipeTitle =
   (suffix = ''): ResolveFn<string> =>
@@ -15,9 +15,7 @@ const recipeTitle =
     // still running synchronously.
     const store = inject(RecipeStore);
     const slug = route.paramMap.get('slug') ?? '';
-    // A direct hit on a recipe URL resolves before the collection has arrived.
-    await store.whenLoaded();
-    const recipe = store.bySlug(slug);
+    const recipe = await store.open(slug);
     if (!recipe) return "All Cookbooks";
     return suffix ? `${recipe.title} — ${suffix}` : recipe.title;
   };

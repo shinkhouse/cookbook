@@ -38,18 +38,19 @@ export class FavoritesMigration {
   }
 
   private async push(): Promise<number> {
-    await this.recipes.whenLoaded();
-    if (this.recipes.status() !== 'ready') return 0;
+    const summary = await this.recipes.loadSummary();
+    if (!summary) return 0;
 
     let stored = this.prefs.legacyFavs();
-    if (stored === null && this.recipes.favCount() === 0) {
+    if (stored === null && summary.favorites === 0) {
       // Written down before the first push: if one fails, the server then has
-      // some favorites, and a retry judging by favCount() would push no more.
+      // some favorites, and a retry judging by that count would push no more.
       // The stored list makes the retry finish the seed instead.
       this.prefs.writeLegacyFavs(FAV_SEED);
       stored = [...FAV_SEED];
     }
     const local = stored ?? [];
+    if (!(await this.recipes.ensure(local))) return 0;
     const todo = local.filter((slug) => this.recipes.bySlug(slug) && !this.recipes.isFav(slug));
 
     let pushed = 0;

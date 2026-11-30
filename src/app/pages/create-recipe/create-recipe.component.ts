@@ -16,6 +16,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import { Router, RouterLink } from '@angular/router';
 import { AISLE_LABELS, AISLE_ORDER, Aisle, inferAisle } from '../../core/aisle';
 import { vocabularyTags } from '../../core/facets';
+import { RecipeRepeat } from '../../core/model/library.model';
 import { Ingredient, Recipe } from '../../core/model/recipes.model';
 import { ImportClient, ImportPreview, photoProblem } from '../../core/import-client';
 import { parseIngredient } from '../../core/ingredient-parser';
@@ -65,22 +66,11 @@ export function siteName(url: string): string {
   return SITE_NAMES[host] ?? host;
 }
 
+/** How long the title and address must sit still before the duplicate check asks the API. */
+const REPEAT_DEBOUNCE_MS = 300;
+
 /** Ingredient group names that only say "the ingredients", which need no heading. */
 const PLAIN_GROUPS = /^(ingredients?|main|for the (recipe|dish))$/i;
-
-/**
- * A page address reduced to what identifies the page: no scheme, `www.`,
- * query, fragment or trailing slash. NYT links differ only in their `?smid=`.
- */
-function pageKey(url: string | undefined): string {
-  if (!url) return '';
-  try {
-    const { host, pathname } = new URL(url);
-    return `${host.replace(/^www\./, '')}${pathname.replace(/\/+$/, '')}`.toLowerCase();
-  } catch {
-    return '';
-  }
-}
 
 /** True for an address the API will store: http or https, and parseable. */
 function isWebAddress(text: string): boolean {
@@ -328,18 +318,21 @@ export class CreateRecipeComponent {
 
   /**
    * A recipe already in the collection that this new one repeats: one from
-   * the same page, or else one with the same title. Saving is still allowed,
-   * since two recipes can share a name.
+   * the same page, or else one with the same title (the API's
+   * /library/lookup). Saving is still allowed, since two recipes can share a
+   * name. Asked once typing settles; an answer for an older title or address
+   * is dropped.
    */
-  protected readonly duplicate = computed(() => {
-    if (this.editing()) return null;
-    const all = this.recipes.recipes();
-    const page = pageKey(this.sourceUrl());
-    const bySource = page ? all.find((r) => pageKey(r.sourceUrl) === page) : undefined;
-    if (bySource) return { recipe: bySource, samePage: true };
-    const title = this.title().trim().toLowerCase();
-    const byTitle = title ? all.find((r) => r.title.trim().toLowerCase() === title) : undefined;
-    return byTitle ? { recipe: byTitle, samePage: false } : null;
+  private readonly repeat = signal<RecipeRepeat | null>(null);
+  protected readonly duplicate = computed(() => (this.editing() ? null : this.repeat()));
+
+  /**
+   * Where the recipe being edited stands: a new recipe needs nothing loaded,
+   * so it is 'ready' at once.
+   */
+  protected readonly loadStatus = computed(() => {
+    const slug = this.slug_();
+    return slug === undefined ? 'ready' : this.recipes.statusOf(slug);
   });
 
   protected readonly draft = computed<Recipe>(() => {
@@ -563,6 +556,21 @@ export class CreateRecipeComponent {
       if (slug === undefined) return;
       untracked(() => void this.loadForEdit(slug));
     });
+    effect((onCleanup) => {
+      if (this.editing()) return;
+      const title = this.title().trim();
+      const url = this.sourceUrl().trim();
+      if (!title && !url) {
+        this.repeat.set(null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        void this.recipes.findRepeat(title, url).then((found) => {
+          if (this.title().trim() === title && this.sourceUrl().trim() === url) this.repeat.set(found);
+        });
+      }, REPEAT_DEBOUNCE_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
     effect(() => {
       const url = this.url();
       if (this.slug_() !== undefined || !url || url === this.handledUrl) return;
@@ -584,11 +592,11 @@ export class CreateRecipeComponent {
     });
   }
 
-  private async loadForEdit(slug: string): Promise<void> {
+  private async loadForEdit(slug: string, force = false): Promise<void> {
     this.missing.set(false);
-    await this.recipes.whenLoaded();
+    // With its components, which become the sections below.
+    const recipe = await this.recipes.open(slug, { force });
     if (this.slug_() !== slug) return;
-    const recipe = this.recipes.bySlug(slug);
     if (!recipe) {
       this.missing.set(true);
       return;
@@ -706,16 +714,6 @@ export class CreateRecipeComponent {
     // rest are saved straight through, since only one can be previewed.
     const [first, ...rest] = accepted;
     await this.loadFile(first);
-
-    // Saving before the collection has loaded would fail, or clash with names
-    // already there, so the rest wait for it and give up if it never comes.
-    if (rest.length > 0) {
-      await this.recipes.whenLoaded();
-      if (this.recipes.status() !== 'ready') {
-        this.notice.set("Couldn't load the recipe collection, so nothing was imported.");
-        return;
-      }
-    }
 
     let saved = 0;
     let failed = 0;
@@ -1489,10 +1487,8 @@ export class CreateRecipeComponent {
   }
 
   protected retry(): void {
-    void this.recipes.load().then(() => {
-      const slug = this.slug_();
-      if (slug !== undefined && !this.original()) void this.loadForEdit(slug);
-    });
+    const slug = this.slug_();
+    if (slug !== undefined && !this.original()) void this.loadForEdit(slug, true);
   }
 
   protected async copyJson(): Promise<void> {

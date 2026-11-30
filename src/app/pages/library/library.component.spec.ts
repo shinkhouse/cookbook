@@ -1,10 +1,11 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { GAP_FACET } from '../../core/facets';
 import { photoSrcset, photoUrl } from '../../core/photos';
 import { CookbookStore } from '../../core/stores/cookbook.store';
 import { RecipeStore } from '../../core/stores/recipe.store';
 import { Recipes } from '../../core/mock/recipes.mock';
+import { LibraryPage, LibraryQuery } from '../../core/model/library.model';
 import {
   FakeCookbookRepository,
   FakeRecipeRepository,
@@ -19,11 +20,22 @@ async function render(cookbooks?: FakeCookbookRepository, recipes?: FakeRecipeRe
     imports: [LibraryComponent],
     providers: [provideFakeRecipes(recipes), provideFakeCookbooks(cookbooks), provideRouter([])],
   });
-  await TestBed.inject(RecipeStore).whenLoaded();
   await TestBed.inject(CookbookStore).whenLoaded();
   const fixture = TestBed.createComponent(LibraryComponent);
+  await settle(fixture);
+  await TestBed.inject(RecipeStore).loadSummary();
   fixture.detectChanges();
   return fixture;
+}
+
+/**
+ * Lets the library ask the API about what the test just changed, and shows
+ * the answer: the page is asked for, not derived, so it arrives a tick later.
+ */
+async function settle(fixture: ComponentFixture<LibraryComponent>): Promise<void> {
+  fixture.detectChanges();
+  await TestBed.inject(RecipeStore).whenLoaded();
+  fixture.detectChanges();
 }
 
 const triggers = (el: HTMLElement) =>
@@ -76,7 +88,7 @@ describe('LibraryComponent cookbook switcher', () => {
     expect(shelfOptions(el)[0].getAttribute('aria-checked')).toBe('true');
 
     shelfOptions(el)[2].click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(titleText(el)).toBe("Bob's Cookbook");
     expect(cardTitles(el)).toEqual(['Bobs']);
     expect(el.querySelector('.shelf-menu')).toBeNull();
@@ -84,7 +96,7 @@ describe('LibraryComponent cookbook switcher', () => {
     shelfTrigger(el)!.click();
     fixture.detectChanges();
     shelfOptions(el)[0].click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(titleText(el)).toBe('All Cookbooks');
     expect(cardTitles(el)).toEqual(['Sams', 'Bobs', 'Loose']);
   });
@@ -98,7 +110,7 @@ describe('LibraryComponent cookbook switcher', () => {
     expect(unfiled.querySelector('.option-count')?.textContent?.trim()).toBe('1');
 
     unfiled.click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(titleText(el)).toBe('Not in a cookbook');
     expect(cardTitles(el)).toEqual(['Loose']);
   });
@@ -124,10 +136,10 @@ describe('LibraryComponent cookbook switcher', () => {
     fixture.detectChanges();
     shelfOptions(el)[2].click();
     TestBed.inject(RecipeStore).setQuery('zzz-no-such-thing');
-    fixture.detectChanges();
+    await settle(fixture);
 
     el.querySelector<HTMLButtonElement>('.empty .btn-outline')!.click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(titleText(el)).toBe("Bob's Cookbook");
     expect(cardTitles(el)).toEqual(['Bobs']);
   });
@@ -345,13 +357,13 @@ describe('LibraryComponent pages', () => {
     expect(pageButton(el, 'Previous').disabled).toBe(true);
 
     pageButton(el, 'Next').click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(cardTitles(el)[0]).toBe('Recipe 0048');
     expect(pageButton(el, 'Page 2').getAttribute('aria-current')).toBe('page');
     expect(pager(el)?.querySelector('.pager-status')?.textContent?.trim()).toBe('49–96 of 100');
 
     pageButton(el, 'Page 3').click();
-    fixture.detectChanges();
+    await settle(fixture);
     expect(cardTitles(el)).toEqual(['Recipe 0096', 'Recipe 0097', 'Recipe 0098', 'Recipe 0099']);
     expect(pageButton(el, 'Next').disabled).toBe(true);
   });
@@ -365,8 +377,10 @@ describe('LibraryComponent pages', () => {
     const fixture = await render(undefined, many(100));
     const el = fixture.nativeElement as HTMLElement;
     pageButton(el, 'Next').click();
+    await settle(fixture);
+    expect(cardTitles(el)[0]).toBe('Recipe 0048');
     TestBed.inject(RecipeStore).setQuery('Recipe');
-    fixture.detectChanges();
+    await settle(fixture);
     expect(cardTitles(el)[0]).toBe('Recipe 0000');
   });
 
@@ -385,7 +399,9 @@ describe('LibraryComponent surprise me', () => {
 
   it('disables Surprise me with no results', async () => {
     const fixture = await render();
-    TestBed.inject(RecipeStore).setQuery('zzz-no-such-thing');
+    const store = TestBed.inject(RecipeStore);
+    store.setQuery('zzz-no-such-thing');
+    await store.whenLoaded();
     fixture.detectChanges();
     expect(button(fixture.nativeElement).disabled).toBe(true);
   });
@@ -395,11 +411,13 @@ describe('LibraryComponent surprise me', () => {
     const store = TestBed.inject(RecipeStore);
     const router = TestBed.inject(Router);
     const navigate = spyOn(router, 'navigate').and.resolveTo(true);
-    spyOn(store, 'surprise').and.returnValue(store.recipes()[0]);
+    const pick = store.pageResults()[0];
+    spyOn(store, 'surprise').and.resolveTo(pick);
     const el = fixture.nativeElement as HTMLElement;
     expect(button(el).disabled).toBe(false);
     button(el).click();
-    expect(navigate).toHaveBeenCalledWith(['/recipes', store.recipes()[0].slug]);
+    await fixture.whenStable();
+    expect(navigate).toHaveBeenCalledWith(['/recipes', pick.slug]);
   });
 });
 
@@ -433,7 +451,7 @@ describe('LibraryComponent what can I make', () => {
     expect(document.activeElement).toBe(input);
 
     TestBed.inject(RecipeStore).setQuery('chicken, rice');
-    fixture.detectChanges();
+    await settle(fixture);
     expect(el.querySelector('.card-meta')?.textContent).toContain('Uses 2 of 3');
   });
 });
@@ -537,5 +555,45 @@ describe('LibraryComponent favorites', () => {
     fixture.detectChanges();
     expect(card(el, 'Fav').querySelector('button.fav-toggle')!.getAttribute('aria-pressed')).toBe('true');
     expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe('LibraryComponent while a question is out', () => {
+  afterEach(() => localStorage.clear());
+
+  /** A fake whose library answers wait while `hold()` is on. */
+  class HeldQuery extends FakeRecipeRepository {
+    private gate: Promise<void> | null = null;
+    release: () => void = () => undefined;
+    hold(): void {
+      this.gate = new Promise<void>((resolve) => (this.release = resolve));
+    }
+    override async query(query: LibraryQuery): Promise<LibraryPage> {
+      if (this.gate) await this.gate;
+      return super.query(query);
+    }
+  }
+
+  it('keeps the last answer on screen, dimmed, until the next one arrives', async () => {
+    const repo = new HeldQuery();
+    const fixture = await render(undefined, repo);
+    const el = fixture.nativeElement as HTMLElement;
+    const before = cardTitles(el);
+    const grid = () => el.querySelector('.grid')!;
+
+    repo.hold();
+    TestBed.inject(RecipeStore).setQuery('spaghetti');
+    TestBed.tick();
+    fixture.detectChanges();
+    expect(grid().classList).toContain('refreshing');
+    expect(grid().getAttribute('aria-busy')).toBe('true');
+    expect(cardTitles(el)).toEqual(before);
+    expect(el.querySelector('.card.skeleton')).toBeNull();
+
+    repo.release();
+    await settle(fixture);
+    expect(grid().classList).not.toContain('refreshing');
+    expect(cardTitles(el)).toContain("Grandma's Spaghetti");
+    expect(cardTitles(el).length).toBeLessThan(before.length);
   });
 });

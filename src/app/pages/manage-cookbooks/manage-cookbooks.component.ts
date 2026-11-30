@@ -29,8 +29,12 @@ export class ManageCookbooksComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
-  /** Counts wait for the recipes, which load after the cookbooks; until then they would read 0. */
-  protected readonly counted = computed(() => this.recipes.status() === 'ready');
+  /** Counts wait for the library summary; until then they would read 0. */
+  protected readonly counted = computed(() => this.recipes.summaryStatus() === 'ready');
+
+  constructor() {
+    void this.recipes.loadSummary();
+  }
 
   protected nameOf(cookbook: Cookbook): string {
     return this.drafts()[cookbook.id] ?? cookbook.name;

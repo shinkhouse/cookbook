@@ -75,7 +75,7 @@
     }
 
     <div class="detail-body">
-      <a class="back" routerLink="/" aria-label="All recipes">
+      <a class="back" routerLink="/" [queryParams]="libraryParams()" aria-label="All recipes">
         <mat-icon fontIcon="arrow_back" aria-hidden="true" />
         <span class="back-text">All recipes</span>
       </a>
@@ -95,7 +95,7 @@
                   @if (credit() || !$first) {
                     <span class="meta-dot" aria-hidden="true">·</span>
                   }
-                  <a class="shelf-link" routerLink="/" (click)="openShelf(book.id)">{{ book.name }}</a>
+                  <a class="shelf-link" routerLink="/" [queryParams]="{ cookbook: book.id }">{{ book.name }}</a>
                 </span>
               }
             </p>
@@ -105,7 +105,7 @@
             <p class="detail-book detail-page">
               <mat-icon fontIcon="menu_book" aria-hidden="true" />
               @if (printed.book; as book) {
-                <a class="shelf-link" routerLink="/" (click)="openShelf(book.id)">{{ book.name }}</a>
+                <a class="shelf-link" routerLink="/" [queryParams]="{ cookbook: book.id }">{{ book.name }}</a>
                 <span class="meta-dot" aria-hidden="true">·</span> page {{ printed.page }}
               } @else {
                 Page {{ printed.page }} of the printed book
@@ -434,6 +434,6 @@
 } @else {
   <div class="not-found">
     <p class="empty-line">No recipe by that name.</p>
-    <a class="btn-outline" routerLink="/">Back to all recipes</a>
+    <a class="btn-outline" routerLink="/" [queryParams]="libraryParams()">Back to all recipes</a>
   </div>
 }

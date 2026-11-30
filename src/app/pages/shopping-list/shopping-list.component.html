@@ -23,7 +23,7 @@
     <div class="empty">
       <p class="empty-line">Nothing on the list yet.</p>
       <p class="empty-hint">Add a recipe from the library and its ingredients land here.</p>
-      <a class="btn-outline" routerLink="/">Browse recipes</a>
+      <a class="btn-outline" routerLink="/" [queryParams]="libraryParams()">Browse recipes</a>
     </div>
     <ng-container [ngTemplateOutlet]="addItemForm" />
   } @else {

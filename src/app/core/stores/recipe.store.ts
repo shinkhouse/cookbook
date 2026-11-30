@@ -8,6 +8,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { DEFAULT_COOKBOOK_ID } from '../model/cookbooks.model';
 import { Recipe } from '../model/recipes.model';
 import {
   LibraryFilters,
@@ -37,6 +38,34 @@ export const PAGE_SIZE = 48;
 export const NO_COOKBOOK = '';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
+
+/**
+ * The library's `?cookbook=` for every cookbook at once, and for the recipes
+ * filed in none. Any other value is a cookbook id; no value at all is
+ * DEFAULT_COOKBOOK_ID, Sam's own.
+ */
+export const SHELF_ALL = 'all';
+export const SHELF_NONE = 'none';
+
+/**
+ * The shelf a `?cookbook=` value opens, as cookbook ids to select: [] for all
+ * of them. `known` is the cookbooks there are, or null before they have
+ * loaded; an id that names none of them (a deleted cookbook, an old link)
+ * opens every cookbook rather than an empty shelf.
+ */
+export function shelfFor(param: string | null | undefined, known: ReadonlySet<string> | null): string[] {
+  if (param === SHELF_ALL) return [];
+  if (param === SHELF_NONE) return [NO_COOKBOOK];
+  const id = param || DEFAULT_COOKBOOK_ID;
+  return known === null || known.has(id) ? [id] : [];
+}
+
+/** The `?cookbook=` value for a selection: the inverse of `shelfFor`. */
+export function shelfParam(selected: ReadonlySet<string>): string {
+  if (selected.size !== 1) return SHELF_ALL;
+  const [id] = selected;
+  return id === NO_COOKBOOK ? SHELF_NONE : id;
+}
 
 /**
  * The library's question and its answer, and every recipe the app has seen.
@@ -222,6 +251,17 @@ export class RecipeStore {
   readonly selectedGaps = signal<ReadonlySet<string>>(new Set());
   /** Selected cookbook ids. Compared as-is: ids are not lowercased like tags. */
   readonly selectedCookbooks = signal<ReadonlySet<string>>(new Set());
+
+  /**
+   * The library's `?cookbook=` as it last stood, for the links back to it from
+   * other screens, so leaving a recipe returns to the shelf it was found on.
+   * Null until the library has been shown: a link then carries no cookbook,
+   * and the library opens on the default one.
+   */
+  readonly libraryShelf = signal<string | null>(null);
+
+  /** Query params for a link to the library: its shelf as it last stood. */
+  readonly libraryParams = computed(() => ({ cookbook: this.libraryShelf() }));
 
   /**
    * What the search box means: a text search, or a list of what is in the

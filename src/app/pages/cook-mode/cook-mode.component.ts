@@ -60,6 +60,8 @@ export class CookModeComponent {
   readonly slug = input.required<string>();
 
   private readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
   private readonly prefs = inject(PrefsStore);

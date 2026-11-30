@@ -644,3 +644,73 @@ describe('LibraryComponent counts', () => {
     ]);
   });
 });
+
+describe('LibraryComponent ?cookbook=', () => {
+  afterEach(() => localStorage.clear());
+
+  const books = () =>
+    new FakeCookbookRepository([
+      { id: 'sams-cookbook', name: "Sam's Cookbook" },
+      { id: 'bob', name: "Bob's Cookbook" },
+    ]);
+  const recipes = () =>
+    new FakeRecipeRepository([
+      { ...Recipes[0], slug: 'sams', title: 'Sams', cookbooks: ['sams-cookbook'] },
+      { ...Recipes[0], slug: 'bobs', title: 'Bobs', cookbooks: ['bob'] },
+      { ...Recipes[0], slug: 'loose', title: 'Loose', cookbooks: [] },
+    ]);
+
+  async function renderAt(param?: string) {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      imports: [LibraryComponent],
+      providers: [provideFakeRecipes(recipes()), provideFakeCookbooks(books()), provideRouter([])],
+    });
+    await TestBed.inject(CookbookStore).whenLoaded();
+    const fixture = TestBed.createComponent(LibraryComponent);
+    if (param !== undefined) fixture.componentRef.setInput('cookbook', param);
+    await settle(fixture);
+    return fixture;
+  }
+
+  it("opens Sam's Cookbook when the address names none", async () => {
+    const el = (await renderAt()).nativeElement as HTMLElement;
+    expect(titleText(el)).toBe("Sam's Cookbook");
+    expect(cardTitles(el)).toEqual(['Sams']);
+  });
+
+  const shelves: [string, string, string[]][] = [
+    ['bob', "Bob's Cookbook", ['Bobs']],
+    ['all', 'All Cookbooks', ['Sams', 'Bobs', 'Loose']],
+    ['none', 'Not in a cookbook', ['Loose']],
+    // A deleted cookbook or an old link opens everything rather than nothing.
+    ['no-such-cookbook', 'All Cookbooks', ['Sams', 'Bobs', 'Loose']],
+  ];
+  for (const [param, title, cards] of shelves) {
+    it(`opens ?cookbook=${param} on ${title}`, async () => {
+      const el = (await renderAt(param)).nativeElement as HTMLElement;
+      expect(titleText(el)).toBe(title);
+      expect(cardTitles(el)).toEqual(cards);
+    });
+  }
+
+  it('puts a chosen shelf in the address, and remembers it for the links back', async () => {
+    const fixture = await renderAt();
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    const el = fixture.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('h1 button')!.click();
+    fixture.detectChanges();
+    el.querySelectorAll<HTMLButtonElement>('.shelf-menu [role="menuitemradio"]')[0].click();
+    await settle(fixture);
+    expect(titleText(el)).toBe('All Cookbooks');
+    expect(navigate).toHaveBeenCalledOnceWith([], { queryParams: { cookbook: 'all' }, queryParamsHandling: 'merge' });
+    expect(TestBed.inject(RecipeStore).libraryParams()).toEqual({ cookbook: 'all' });
+  });
+
+  it('follows the address when it changes while the library is up, as Back does', async () => {
+    const fixture = await renderAt('bob');
+    fixture.componentRef.setInput('cookbook', 'sams-cookbook');
+    await settle(fixture);
+    expect(cardTitles(fixture.nativeElement)).toEqual(['Sams']);
+  });
+});

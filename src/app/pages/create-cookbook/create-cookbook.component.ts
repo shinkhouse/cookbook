@@ -18,6 +18,8 @@ import { describeWriteError } from '../../core/write-error';
 export class CreateCookbookComponent {
   private readonly cookbooks = inject(CookbookStore);
   private readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
   private readonly router = inject(Router);
 
   protected readonly name = signal('');

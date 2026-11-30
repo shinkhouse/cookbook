@@ -62,7 +62,9 @@ function setup(): HeldRecipeRepository {
     providers: [
       provideRouter(routes, withComponentInputBinding()),
       ...provideFakeRecipes(repo),
-      ...provideFakeCookbooks(new FakeCookbookRepository([])),
+      // The seed's one cookbook is the default shelf, so the library opens on
+      // it and asks for its page once.
+      ...provideFakeCookbooks(new FakeCookbookRepository()),
     ],
   });
   return repo;

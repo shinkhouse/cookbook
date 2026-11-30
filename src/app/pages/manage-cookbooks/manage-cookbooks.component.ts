@@ -21,6 +21,8 @@ import { describeWriteError } from '../../core/write-error';
 export class ManageCookbooksComponent {
   protected readonly cookbooks = inject(CookbookStore);
   private readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
 
   /** Names as typed, by id; a cookbook with no entry shows its saved name. */
   protected readonly drafts = signal<Readonly<Record<string, string>>>({});

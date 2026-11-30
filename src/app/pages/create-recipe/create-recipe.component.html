@@ -12,7 +12,7 @@
         <span class="unsaved"><span class="unsaved-dot" aria-hidden="true"></span>Unsaved changes</span>
       }
     } @else {
-      <a class="back" routerLink="/">
+      <a class="back" routerLink="/" [queryParams]="libraryParams()">
         <mat-icon fontIcon="arrow_back" aria-hidden="true" />
         <span class="back-text">All recipes</span>
       </a>
@@ -50,7 +50,7 @@
   } @else if (missing()) {
     <div class="not-found">
       <p class="hint">No recipe by that name.</p>
-      <a class="btn-outline" routerLink="/">Back to all recipes</a>
+      <a class="btn-outline" routerLink="/" [queryParams]="libraryParams()">Back to all recipes</a>
     </div>
   } @else {
     @if (editing()) {

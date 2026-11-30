@@ -195,6 +195,8 @@ export class CreateRecipeComponent {
   readonly url = input<string | undefined>(undefined);
 
   protected readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
   protected readonly cookbooks = inject(CookbookStore);
   private readonly storage = inject(Storage);
   private readonly router = inject(Router);

@@ -14,7 +14,7 @@ import { CookbookStore } from './cookbook.store';
 import { DeviceStore } from './device.store';
 import { ListStore, OTHER_AISLE, boughtKey } from './list.store';
 import { PrefsStore } from './prefs.store';
-import { NO_COOKBOOK, PAGE_SIZE, RecipeStore, tagLabel } from './recipe.store';
+import { NO_COOKBOOK, PAGE_SIZE, RecipeStore, shelfFor, shelfParam, tagLabel } from './recipe.store';
 
 /** A complete recipe; the fixtures below each take one thing away. */
 function fixture(slug: string, over: Partial<Recipe> = {}): Recipe {
@@ -2305,5 +2305,29 @@ describe('RecipeStore menu counts', () => {
     expect(store.tags()).not.toContain('dessert');
     expect(store.facets().find((f) => f.id === 'meal')?.options).toContain('dessert');
     expect(store.tagCounts()['dessert']).toBeUndefined();
+  });
+});
+
+describe('the library shelf in the address', () => {
+  const known = new Set(['sams-cookbook', 'bob']);
+
+  it("reads no cookbook as Sam's, and all and none as themselves", () => {
+    expect(shelfFor(undefined, known)).toEqual(['sams-cookbook']);
+    expect(shelfFor('', known)).toEqual(['sams-cookbook']);
+    expect(shelfFor('all', known)).toEqual([]);
+    expect(shelfFor('none', known)).toEqual([NO_COOKBOOK]);
+    expect(shelfFor('bob', known)).toEqual(['bob']);
+  });
+
+  it('opens everything for a cookbook that is not there, once the cookbooks are known', () => {
+    expect(shelfFor('gone', known)).toEqual([]);
+    expect(shelfFor('gone', null)).toEqual(['gone']);
+    expect(shelfFor(undefined, new Set(['bob']))).toEqual([]);
+  });
+
+  it('writes a selection back as the value that opens it', () => {
+    expect(shelfParam(new Set())).toBe('all');
+    expect(shelfParam(new Set([NO_COOKBOOK]))).toBe('none');
+    expect(shelfParam(new Set(['bob']))).toBe('bob');
   });
 });

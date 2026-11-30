@@ -242,6 +242,6 @@
 } @else {
   <div class="cook not-found">
     <p>No recipe by that name.</p>
-    <a class="btn-accent" routerLink="/">Back to all recipes</a>
+    <a class="btn-accent" routerLink="/" [queryParams]="libraryParams()">Back to all recipes</a>
   </div>
 }

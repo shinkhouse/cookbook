@@ -1,6 +1,6 @@
 @if (!isCookMode()) {
     <header class="site-header">
-        <a class="brand" routerLink="/" aria-label="My Cookbooks, home">
+        <a class="brand" routerLink="/" [queryParams]="libraryParams()" aria-label="My Cookbooks, home">
             <span class="brand-mark" aria-hidden="true">
                 <mat-icon fontIcon="menu_book" />
             </span>
@@ -12,7 +12,7 @@
                 <mat-icon fontIcon="menu" />
             </button>
             <mat-menu #drawer="matMenu" class="drawer-panel">
-                <a mat-menu-item routerLink="/">All recipes</a>
+                <a mat-menu-item routerLink="/" [queryParams]="libraryParams()">All recipes</a>
                 <a mat-menu-item routerLink="/list">
                     Shopping list
                     @if (listCount() > 0) {
@@ -27,7 +27,7 @@
             </mat-menu>
         } @else {
             <nav class="site-nav" aria-label="Main">
-                <a routerLink="/" routerLinkActive="is-active" [routerLinkActiveOptions]="{ exact: true }"> All recipes </a>
+                <a routerLink="/" [queryParams]="libraryParams()" routerLinkActive="is-active" [routerLinkActiveOptions]="libraryActive"> All recipes </a>
                 @if (writable) {
                     <a routerLink="/list" routerLinkActive="is-active">
                         Shopping list

@@ -280,8 +280,8 @@ describe('RecipeDetailComponent printed source', () => {
     ]);
     const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('.detail-meta .shelf-link'));
     expect(links.map((a) => a.textContent?.trim())).toEqual(['Goddard Family Cookbook', "Sam's Cookbook"]);
-    links[1].click();
-    expect([...TestBed.inject(RecipeStore).selectedCookbooks()]).toEqual(['sams']);
+    // The shelf is in the address, so the library opens on it.
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['/?cookbook=goddard', '/?cookbook=sams']);
   });
 
   it('leaves the printed book out of the credit line, which has its own', async () => {

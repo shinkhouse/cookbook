@@ -2,7 +2,7 @@ import { Component, computed, effect, inject, signal, untracked } from '@angular
 import { toSignal } from '@angular/core/rxjs-interop';
 import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
-import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { IsActiveMatchOptions, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
 import { DeviceUnlockComponent } from './device-unlock/device-unlock.component';
 import { FavoritesMigration } from './core/favorites-migration';
@@ -20,6 +20,16 @@ export class AppComponent {
   private readonly router = inject(Router);
 
   private readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
+
+  /** "All recipes" is the library whatever shelf it is on. */
+  protected readonly libraryActive: IsActiveMatchOptions = {
+    paths: 'exact',
+    queryParams: 'ignored',
+    matrixParams: 'ignored',
+    fragment: 'ignored',
+  };
   private readonly migration = inject(FavoritesMigration);
 
   /** Production builds are read-only, so the Add recipe links are left out. */

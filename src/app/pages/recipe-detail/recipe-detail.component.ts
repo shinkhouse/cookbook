@@ -67,6 +67,8 @@ export class RecipeDetailComponent {
   readonly slug = input.required<string>();
 
   private readonly recipes = inject(RecipeStore);
+  /** Links back to the library return to the shelf it was last on. */
+  protected readonly libraryParams = this.recipes.libraryParams;
   private readonly router = inject(Router);
   private readonly document = inject(DOCUMENT);
   protected readonly list = inject(ListStore);
@@ -134,11 +136,6 @@ export class RecipeDetailComponent {
       .map((id) => this.cookbooks.byId(id))
       .filter((book): book is NonNullable<typeof book> => !!book && book.id !== printed);
   });
-
-  /** Opens the library on one cookbook's shelf. */
-  protected openShelf(id: string): void {
-    this.recipes.selectedCookbooks.set(new Set([id]));
-  }
 
   protected readonly isFav = computed(() => this.recipe()?.favorite === true);
   protected readonly favSaving = signal(false);

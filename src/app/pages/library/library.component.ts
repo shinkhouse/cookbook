@@ -4,10 +4,14 @@ import {
   DestroyRef,
   ElementRef,
   Injector,
+  OnInit,
   afterNextRender,
   computed,
+  effect,
   inject,
+  input,
   signal,
+  untracked,
 } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { Router, RouterLink } from '@angular/router';
@@ -27,7 +31,14 @@ import { gapLabel, gapsOf } from '../../core/recipe-health';
 import { Recipe } from '../../core/model/recipes.model';
 import { CookbookStore } from '../../core/stores/cookbook.store';
 import { ListStore } from '../../core/stores/list.store';
-import { NO_COOKBOOK, PAGE_SIZE, RecipeStore, tagLabel } from '../../core/stores/recipe.store';
+import {
+  NO_COOKBOOK,
+  PAGE_SIZE,
+  RecipeStore,
+  shelfFor,
+  shelfParam,
+  tagLabel,
+} from '../../core/stores/recipe.store';
 
 /** §6.1 — search is debounced 150ms. */
 const SEARCH_DEBOUNCE_MS = 150;
@@ -57,17 +68,48 @@ interface BarItem {
     '(document:keydown.escape)': 'closeFacet(true)',
   },
 })
-export class LibraryComponent {
+export class LibraryComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
   protected readonly recipes = inject(RecipeStore);
   protected readonly cookbooks = inject(CookbookStore);
   protected readonly list = inject(ListStore);
 
+  /**
+   * The `?cookbook=` query parameter: the shelf being browsed, so a link or a
+   * reload lands on it and Back returns to the last one. A cookbook id, `all`
+   * or `none`; with none given, Sam's Cookbook (see `shelfFor`).
+   */
+  readonly cookbook = input<string>();
+
   constructor() {
-    // The page and the summary are asked for while the library is up.
-    inject(DestroyRef).onDestroy(this.recipes.watchLibrary());
+    // Later changes to the parameter (Back, a link to another shelf) while the
+    // library stays up. The first is applied in ngOnInit.
+    effect(() => {
+      const param = this.cookbook();
+      const known =
+        this.cookbooks.status() === 'ready' ? new Set(this.cookbooks.cookbooks().map((c) => c.id)) : null;
+      untracked(() => this.applyShelf(param, known));
+    });
+  }
+
+  ngOnInit(): void {
+    // The shelf first, then the page and summary for it: asking before would
+    // fetch every cookbook's first page only to throw it away.
+    this.applyShelf(this.cookbook(), null);
+    this.destroyRef.onDestroy(this.recipes.watchLibrary());
+  }
+
+  /** Selects the shelf a `?cookbook=` value names, leaving an unchanged selection alone. */
+  private applyShelf(param: string | undefined, known: ReadonlySet<string> | null): void {
+    this.recipes.libraryShelf.set(param ?? null);
+    const shelf = shelfFor(param, known);
+    const current = this.recipes.selectedCookbooks();
+    if (current.size !== shelf.length || shelf.some((id) => !current.has(id))) {
+      this.recipes.selectedCookbooks.set(new Set(shelf));
+    }
   }
 
   /**
@@ -190,9 +232,14 @@ export class LibraryComponent {
     );
   }
 
+  /** Opens a shelf, and puts it in the address so a reload or Back keeps it. */
   protected chooseShelf(id: string | null): void {
-    this.recipes.selectedCookbooks.set(new Set(id === null ? [] : [id]));
+    const shelf = new Set(id === null ? [] : [id]);
+    const param = shelfParam(shelf);
+    this.recipes.selectedCookbooks.set(shelf);
+    this.recipes.libraryShelf.set(param);
     this.closeFacet(true);
+    void this.router.navigate([], { queryParams: { cookbook: param }, queryParamsHandling: 'merge' });
   }
 
   /** Up and down move through the menu, wrapping at either end. */

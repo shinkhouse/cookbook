@@ -68,8 +68,9 @@ describe('buildFacets', () => {
 
   it('files every cuisine in the collection under Cuisine, not Other', () => {
     const cuisines = [
-      'american', 'italian', 'mexican', 'french', 'german', 'scandinavian', 'asian',
-      'chinese', 'korean', 'thai', 'indian', 'mediterranean', 'cajun', 'cuban',
+      'american', 'italian', 'mexican', 'french', 'german', 'british', 'eastern european',
+      'scandinavian', 'asian', 'chinese', 'japanese', 'korean', 'thai', 'vietnamese', 'indian',
+      'mediterranean', 'cajun', 'cuban', 'caribbean', 'latin american',
     ];
     const facets = tagFacets([...cuisines].reverse());
     expect(facets.map((f) => f.id)).toEqual(['cuisine']);
@@ -229,5 +230,17 @@ describe('vocabularyTags', () => {
     expect(facetOf('stew')).toBe('dish');
     expect(facetOf('noodles')).toBe('dish');
     expect(facetOf('one pot')).toBe('method');
+  });
+
+  it('reads a site\'s country as the region the filters offer', () => {
+    expect(vocabularyTags(['Japanese', 'Irish', 'Polish', 'Brazilian', 'Jamaican', 'Portuguese', 'Austrian'])).toEqual([
+      'japanese',
+      'british',
+      'eastern european',
+      'latin american',
+      'caribbean',
+      'mediterranean',
+      'german',
+    ]);
   });
 });

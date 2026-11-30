@@ -89,9 +89,14 @@ export class LibraryComponent {
     return facet.kind === 'gap' ? GAP_LABELS[option as GapKey] : tagLabel(option);
   }
 
-  /** How many recipes carry a gap, shown beside its option. */
+  /**
+   * How many recipes on the shelf carry an option, shown beside it: with
+   * 75,000 recipes, "Dessert 10,429" and "Thai 6" say which are worth a look.
+   */
   protected optionCount(facet: Facet, option: string): number | null {
-    return facet.kind === 'gap' ? (this.recipes.gapCounts()[option] ?? 0) : null;
+    if (facet.kind === 'gap') return this.recipes.gapCounts()[option] ?? 0;
+    if (facet.kind === 'tag') return this.recipes.tagCounts()[option] ?? 0;
+    return null;
   }
 
   protected readonly gapFacetId = GAP_FACET;

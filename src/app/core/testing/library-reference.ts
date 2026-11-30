@@ -85,20 +85,29 @@ export function answerQuery(recipes: readonly Recipe[], known: ReadonlySet<strin
   return answer;
 }
 
-export function summarize(recipes: readonly Recipe[], known: ReadonlySet<string>): LibrarySummary {
+/** Tags, their counts and gaps for the shelf (`cookbooks`; none is everything); the rest for the whole collection. */
+export function summarize(
+  recipes: readonly Recipe[],
+  known: ReadonlySet<string>,
+  cookbooks: readonly string[] = [],
+): LibrarySummary {
+  const shelf = filtered(recipes, known, { q: '', have: '', tagGroups: [], cookbooks: [...cookbooks], gaps: [], favorites: false });
   const gaps: Record<string, number> = { method: 0, steps: 0, photo: 0 };
-  const cookbooks: Record<string, number> = {};
-  for (const r of recipes) {
+  const tagCounts: Record<string, number> = {};
+  for (const r of shelf) {
     for (const key of gapKeys(r)) gaps[key] = (gaps[key] ?? 0) + 1;
-    for (const id of r.cookbooks) cookbooks[id] = (cookbooks[id] ?? 0) + 1;
+    for (const tag of new Set(r.tags.map((t) => t.toLowerCase()))) tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
   }
+  const filed: Record<string, number> = {};
+  for (const r of recipes) for (const id of r.cookbooks) filed[id] = (filed[id] ?? 0) + 1;
   return {
     total: recipes.length,
-    tags: [...new Set(recipes.flatMap((r) => r.tags.map((t) => t.toLowerCase())))].sort(),
+    tags: Object.keys(tagCounts).sort(),
+    tagCounts,
     gaps,
     unfiled: recipes.filter((r) => isUnfiled(r, known)).length,
     favorites: recipes.filter((r) => r.favorite === true).length,
-    cookbooks,
+    cookbooks: filed,
   };
 }
 

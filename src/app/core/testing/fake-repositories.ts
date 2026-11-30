@@ -141,10 +141,10 @@ export class FakeRecipeRepository extends RecipeRepository {
     return answerQuery(this.visible(), this.known(), query);
   }
 
-  override async summary(): Promise<LibrarySummary> {
+  override async summary(cookbooks: readonly string[] = []): Promise<LibrarySummary> {
     this.calls.summary++;
     this.maybeFail();
-    return summarize(this.visible(), this.known());
+    return summarize(this.visible(), this.known(), cookbooks);
   }
 
   override async surprise(filters: LibraryFilters): Promise<Recipe | null> {

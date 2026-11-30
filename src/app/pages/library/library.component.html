@@ -38,6 +38,7 @@
               (click)="chooseShelf(null)"
             >
               <span class="shelf-name">All Cookbooks</span>
+              <span class="option-count tnum">{{ recipes.collectionTotal() | number }}</span>
               <mat-icon fontIcon="check" aria-hidden="true" />
             </button>
             @for (id of shelf.options; track id) {
@@ -49,6 +50,7 @@
                 (click)="chooseShelf(id)"
               >
                 <span class="shelf-name">{{ cookbooks.byId(id)?.name ?? id }}</span>
+                <span class="option-count tnum">{{ recipes.countIn(id) | number }}</span>
                 <mat-icon fontIcon="check" aria-hidden="true" />
               </button>
             }
@@ -61,7 +63,7 @@
                 (click)="chooseShelf(noCookbook)"
               >
                 <span class="shelf-name">Not in a cookbook</span>
-                <span class="option-count tnum">{{ unfiledCount() }}</span>
+                <span class="option-count tnum">{{ unfiledCount() | number }}</span>
                 <mat-icon fontIcon="check" aria-hidden="true" />
               </button>
             }
@@ -171,7 +173,7 @@
                       />
                       <span>{{ optionLabel(facet, option) }}</span>
                       @if (optionCount(facet, option) !== null) {
-                        <span class="option-count tnum">{{ optionCount(facet, option) }}</span>
+                        <span class="option-count tnum">{{ optionCount(facet, option) | number }}</span>
                       }
                     </label>
                   }

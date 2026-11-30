@@ -39,12 +39,18 @@ export interface LibraryPage {
   coverage?: Readonly<Record<string, Coverage>>;
 }
 
-/** What the library knows of the whole collection, whatever is shown: counts over every recipe not archived. */
+/**
+ * What the filter menus need, over recipes not archived. `tags`, `tagCounts`
+ * and `gaps` are for the shelf being browsed; the rest are for the whole
+ * collection whatever the shelf.
+ */
 export interface LibrarySummary {
   total: number;
-  /** Every tag in use, lowercase and sorted; the facets are built from these. */
+  /** Every tag in use on the shelf, lowercase and sorted; the facets are built from these. */
   tags: string[];
-  /** How many recipes carry each Needs-work gap. */
+  /** How many of the shelf's recipes carry each tag. */
+  tagCounts: Readonly<Record<string, number>>;
+  /** How many of the shelf's recipes carry each Needs-work gap. */
   gaps: Readonly<Record<string, number>>;
   /** Filed in no cookbook that still exists. */
   unfiled: number;

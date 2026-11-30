@@ -33,8 +33,8 @@ export abstract class RecipeRepository {
    */
   abstract query(query: LibraryQuery): Promise<LibraryPage>;
 
-  /** Tags and counts over the whole collection, for the facets and badges. */
-  abstract summary(): Promise<LibrarySummary>;
+  /** Tags and counts for a shelf (`cookbooks` as the library sends them; none is everything), for the menus. */
+  abstract summary(cookbooks: readonly string[]): Promise<LibrarySummary>;
 
   /** A random recipe from what the filters show, components left out; null when there is none. */
   abstract surprise(filters: LibraryFilters): Promise<Recipe | null>;
@@ -115,8 +115,9 @@ export class HttpRecipeRepository extends RecipeRepository {
     return { ...page, items: page.items.filter(isRecipe).map(withCookbooks) };
   }
 
-  override summary(): Promise<LibrarySummary> {
-    return firstValueFrom(this.http.get<LibrarySummary>(`${this.libraryUrl}/summary`));
+  override summary(cookbooks: readonly string[]): Promise<LibrarySummary> {
+    const params = new HttpParams().appendAll({ cookbook: [...cookbooks] });
+    return firstValueFrom(this.http.get<LibrarySummary>(`${this.libraryUrl}/summary`, { params }));
   }
 
   override async surprise(filters: LibraryFilters): Promise<Recipe | null> {

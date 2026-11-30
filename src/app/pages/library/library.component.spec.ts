@@ -597,3 +597,50 @@ describe('LibraryComponent while a question is out', () => {
     expect(cardTitles(el).length).toBeLessThan(before.length);
   });
 });
+
+describe('LibraryComponent counts', () => {
+  afterEach(() => localStorage.clear());
+
+  it('counts each option on the shelf, and each cookbook in the switcher', async () => {
+    const fixture = await render(
+      new FakeCookbookRepository([
+        { id: 'sam', name: "Sam's Cookbook" },
+        { id: 'bob', name: "Bob's Cookbook" },
+      ]),
+      new FakeRecipeRepository([
+        { ...Recipes[0], slug: 'a', title: 'A', tags: ['dinner'], cookbooks: ['sam'] },
+        { ...Recipes[0], slug: 'b', title: 'B', tags: ['dinner', 'breakfast'], cookbooks: ['bob'] },
+      ]),
+    );
+    const el = fixture.nativeElement as HTMLElement;
+    const mealCounts = () => {
+      triggers(el).find((t) => t.dataset['facetTrigger'] === 'meal')!.click();
+      fixture.detectChanges();
+      const counts = [...el.querySelectorAll('#facet-meal .facet-option')].map((o) => [
+        o.querySelector('span')?.textContent?.trim(),
+        o.querySelector('.option-count')?.textContent?.trim(),
+      ]);
+      triggers(el).find((t) => t.dataset['facetTrigger'] === 'meal')!.click();
+      fixture.detectChanges();
+      return counts;
+    };
+    expect(mealCounts()).toEqual([
+      ['Breakfast', '1'],
+      ['Dinner', '2'],
+    ]);
+
+    el.querySelector<HTMLButtonElement>('h1 button')!.click();
+    fixture.detectChanges();
+    const shelf = [...el.querySelectorAll('.shelf-menu [role="menuitemradio"]')];
+    expect(shelf.map((o) => o.querySelector('.option-count')?.textContent?.trim())).toEqual(['2', '1', '1', '0']);
+
+    (shelf[2] as HTMLButtonElement).click();
+    await settle(fixture);
+    await TestBed.inject(RecipeStore).loadSummary();
+    fixture.detectChanges();
+    expect(mealCounts()).toEqual([
+      ['Breakfast', '1'],
+      ['Dinner', '1'],
+    ]);
+  });
+});

@@ -2245,3 +2245,65 @@ describe('RecipeStore asking the library', () => {
     expect(await fresh.findRepeat('Soup', '')).toBeNull();
   });
 });
+
+describe('RecipeStore menu counts', () => {
+  let store: RecipeStore;
+  let fake: FakeRecipeRepository;
+
+  beforeEach(() => {
+    localStorage.clear();
+    fake = new FakeRecipeRepository([
+      fixture('stew', { tags: ['dinner', 'soup'], cookbooks: ['sam'] }),
+      fixture('pie', { tags: ['dessert', 'pie'], cookbooks: ['bob'] }),
+      fixture('cake', { tags: ['dessert', 'cake'], cookbooks: ['bob'] }),
+    ]);
+    TestBed.configureTestingModule({
+      providers: [
+        provideFakeRecipes(fake),
+        provideFakeCookbooks(
+          new FakeCookbookRepository([
+            { id: 'sam', name: 'Sam' },
+            { id: 'bob', name: 'Bob' },
+          ]),
+        ),
+      ],
+    });
+    store = TestBed.inject(RecipeStore);
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it("counts each tag on the shelf, and the collection's own counts whatever the shelf", async () => {
+    await store.loadSummary();
+    expect(store.tagCounts()).toEqual({ dinner: 1, soup: 1, dessert: 2, pie: 1, cake: 1 });
+    expect(store.collectionTotal()).toBe(3);
+
+    store.selectedCookbooks.set(new Set(['bob']));
+    await store.loadSummary();
+    expect(store.tags()).toEqual(['cake', 'dessert', 'pie']);
+    expect(store.tagCounts()).toEqual({ dessert: 2, pie: 1, cake: 1 });
+    expect(store.collectionTotal()).toBe(3);
+    expect(store.countIn('sam')).toBe(1);
+    expect(fake.calls.summary).toBe(2);
+  });
+
+  it("asks for a new shelf's counts on its own while the library is watched", async () => {
+    store.watchLibrary();
+    await store.loadSummary();
+    store.selectedCookbooks.set(new Set(['sam']));
+    TestBed.tick();
+    // Shares the request the shelf change already made.
+    await store.loadSummary();
+    expect(store.tags()).toEqual(['dinner', 'soup']);
+    expect(fake.calls.summary).toBe(2);
+  });
+
+  it('keeps offering a tag still selected from another shelf, so it can be seen and cleared', async () => {
+    store.toggleTag('dessert');
+    store.selectedCookbooks.set(new Set(['sam']));
+    await store.loadSummary();
+    expect(store.tags()).not.toContain('dessert');
+    expect(store.facets().find((f) => f.id === 'meal')?.options).toContain('dessert');
+    expect(store.tagCounts()['dessert']).toBeUndefined();
+  });
+});

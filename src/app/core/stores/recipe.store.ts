@@ -76,7 +76,12 @@ export class RecipeStore {
     effect(() => {
       if (this.watchers() === 0) return;
       this.libraryQuery();
-      untracked(() => void this.refreshLibrary());
+      // The menus count what is on the shelf, so a new shelf asks for its summary.
+      this.selectedCookbooks();
+      untracked(() => {
+        void this.refreshLibrary();
+        void this.loadSummary();
+      });
     });
   }
 
@@ -319,7 +324,7 @@ export class RecipeStore {
    */
   watchLibrary(): () => void {
     this.watchers.update((n) => n + 1);
-    if (!untracked(this.summary) || this.summaryStale) void this.loadSummary();
+    void this.loadSummary();
     let done = false;
     return () => {
       if (done) return;
@@ -376,34 +381,40 @@ export class RecipeStore {
     }
   }
 
-  // --- The whole collection, summed up ------------------------------------
+  // --- The menus' counts --------------------------------------------------
 
   private readonly summary = signal<LibrarySummary | null>(null);
   private readonly _summaryStatus = signal<LoadStatus>('loading');
   private summaryStale = false;
-  private summaryInflight: Promise<LibrarySummary | null> | null = null;
+  /** The shelf the summary on hand is for, as JSON. */
+  private summaryShelf: string | null = null;
+  private summaryInflight: { shelf: string; run: Promise<LibrarySummary | null> } | null = null;
 
   /** 'loading' until the first summary; a failed refresh keeps the last one. */
   readonly summaryStatus = this._summaryStatus.asReadonly();
 
   /**
-   * The tags and counts over the whole collection. Resolves to null when the
-   * API could not be reached. Never rejects. Asks again only if stale or `force`.
+   * The tags and their counts on the shelf being browsed, and the collection's
+   * own counts. Resolves to null when the API could not be reached. Never
+   * rejects. Asks again only for another shelf, when stale, or with `force`.
    */
   loadSummary(force = false): Promise<LibrarySummary | null> {
-    // One in flight already: share it, unless it was asked before a write
-    // made it stale, in which case ask again once it is in.
+    const shelf = [...untracked(this.selectedCookbooks)].sort();
+    const key = JSON.stringify(shelf);
+    // One in flight already: share it, unless it is for another shelf or was
+    // asked before a write made it stale; then ask again once it is in.
     if (this.summaryInflight) {
-      if (!force && !this.summaryStale) return this.summaryInflight;
-      return this.summaryInflight.then(() => this.loadSummary(force));
+      if (!force && !this.summaryStale && this.summaryInflight.shelf === key) return this.summaryInflight.run;
+      return this.summaryInflight.run.then(() => this.loadSummary(force));
     }
     const have = untracked(this.summary);
-    if (have && !this.summaryStale && !force) return Promise.resolve(have);
+    if (have && this.summaryShelf === key && !this.summaryStale && !force) return Promise.resolve(have);
     if (!have) this._summaryStatus.set('loading');
     this.summaryStale = false;
-    const run = this.repo.summary().then(
+    const run = this.repo.summary(shelf).then(
       (summary) => {
         this.summary.set(summary);
+        this.summaryShelf = key;
         this._summaryStatus.set('ready');
         return summary;
       },
@@ -412,18 +423,27 @@ export class RecipeStore {
         return null;
       },
     );
-    this.summaryInflight = run;
+    this.summaryInflight = { shelf: key, run };
     void run.then(() => (this.summaryInflight = null));
     return run;
   }
 
-  /** Every tag in use, lowercase and sorted (§4.1); display title-cases via `tagLabel`. */
+  /** Every tag in use on the shelf, lowercase and sorted (§4.1); display title-cases via `tagLabel`. */
   readonly tags = computed(() => this.summary()?.tags ?? []);
 
-  /** The filter controls, grouped and pruned to what the data actually has. */
-  readonly facets = computed<Facet[]>(() => buildFacets(this.tags()));
+  /** How many of the shelf's recipes carry each tag, for the counts beside the options. */
+  readonly tagCounts = computed<Readonly<Record<string, number>>>(() => this.summary()?.tagCounts ?? {});
 
-  /** How many recipes carry each gap, for the counts beside the options. */
+  /**
+   * The filter controls, grouped and pruned to what the shelf has. A tag still
+   * selected from another shelf stays offered, so it can be seen and cleared.
+   */
+  readonly facets = computed<Facet[]>(() => buildFacets([...this.tags(), ...this.selectedTags()]));
+
+  /** Every recipe in the collection, whatever the shelf. */
+  readonly collectionTotal = computed(() => this.summary()?.total ?? 0);
+
+  /** How many of the shelf's recipes carry each gap, for the counts beside the options. */
   readonly gapCounts = computed<Record<string, number>>(() => ({
     method: 0,
     steps: 0,

@@ -168,11 +168,17 @@ describe('HttpRecipeRepository', () => {
     await expectAsync(result).toBeRejected();
   });
 
-  it('reads the summary from GET /library/summary', async () => {
-    const summary = { total: 1, tags: ['dinner'], gaps: {}, unfiled: 0, favorites: 0, cookbooks: {} };
-    const result = repo.summary();
+  it('reads the summary from GET /library/summary, for every recipe or for a shelf', async () => {
+    const summary = { total: 1, tags: ['dinner'], tagCounts: { dinner: 1 }, gaps: {}, unfiled: 0, favorites: 0, cookbooks: {} };
+    const result = repo.summary([]);
     httpMock.expectOne({ method: 'GET', url: `${LIBRARY}/summary` }).flush(summary);
     expect(await result).toEqual(summary);
+
+    const shelf = repo.summary(['sams-cookbook']);
+    const req = httpMock.expectOne((r) => r.url === `${LIBRARY}/summary`);
+    expect(req.request.params.getAll('cookbook')).toEqual(['sams-cookbook']);
+    req.flush(summary);
+    await shelf;
   });
 
   it('asks /library/surprise with the filters, and reads a 404 as nothing to pick', async () => {
